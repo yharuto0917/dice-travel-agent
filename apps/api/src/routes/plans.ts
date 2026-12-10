@@ -23,7 +23,7 @@ import {
   chatAccessCookiePath,
   signChatAccessToken,
 } from "../lib/chat-access-token";
-import { consumeRateLimit } from "../lib/rate-limit";
+import { consumeRateLimit, hashClientIp } from "../lib/rate-limit";
 import { rateLimited } from "../lib/rate-limit-response";
 import { TURNSTILE_TOKEN_HEADER, verifyTurnstile } from "../lib/turnstile";
 
@@ -88,18 +88,17 @@ plansRoute.post("/", zValidator("json", CreatePlanRequestSchema), async (c) => {
   const db = getDb(c.env);
   const body = c.req.valid("json");
   const clientId = c.get("clientId");
+  const clientIp = c.req.header("cf-connecting-ip");
 
   // 二段防御の前段（#49）: 人間性検証。高コストな生成を起動する前に Turnstile を検証し、
   // 失敗は 403 で拒否する。レートリミット（#17・回数制御）より前に置く。
-  const turnstile = await verifyTurnstile(
-    c.env,
-    c.req.header(TURNSTILE_TOKEN_HEADER),
-    c.req.header("cf-connecting-ip"),
-  );
+  const turnstile = await verifyTurnstile(c.env, c.req.header(TURNSTILE_TOKEN_HEADER), clientIp);
   if (!turnstile.success) return turnstileFailed(c, turnstile.errorCodes);
 
-  // 二段防御の後段（#17）: 計画生成は Cookie 単位で 2回/日。原子的にカウントし、超過は 429 で拒否する。
-  const limit = await consumeRateLimit(db, clientId, "plan");
+  // 二段防御の後段（#17）: Cookie 単位（2回/日）とハッシュ化 IP 単位（6回/日）を
+  // 原子的にカウントし、どちらかが超過していれば 429 で拒否する。
+  const clientIpHash = await hashClientIp(c.env.COOKIE_SECRET, clientIp);
+  const limit = await consumeRateLimit(db, { clientId, clientIpHash }, "plan");
   if (!limit.allowed) return rateLimited(c, limit);
 
   const planId = crypto.randomUUID();

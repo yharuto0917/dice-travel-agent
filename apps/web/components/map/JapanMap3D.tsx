@@ -5,8 +5,11 @@ import { OrbitControls } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 import type React from "react";
 import { useEffect, useState } from "react";
-import * as topojson from "topojson-client";
-import type { MapCandidate } from "@/lib/map";
+import {
+  type MapCandidate,
+  type PrebakedPrefectureGeometry,
+  parsePrebakedMapBinary,
+} from "@/lib/map";
 import { PrefectureMesh } from "./PrefectureMesh";
 
 export type { MapCandidate };
@@ -22,32 +25,32 @@ export const JapanMap3D: React.FC<JapanMap3DProps> = ({
   selectedPrefectureId = null,
   onSelectPrefecture,
 }) => {
-  // biome-ignore lint/suspicious/noExplicitAny: GeoJSON features array is complex
-  const [mapData, setMapData] = useState<any[]>([]);
+  const [prefectures, setPrefectures] = useState<PrebakedPrefectureGeometry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // TopoJSONデータのフェッチとパース
+  // ビルド時に生成したバイナリ地図データをフェッチしてパース
   useEffect(() => {
     let active = true;
+    let loadedPrefectures: PrebakedPrefectureGeometry[] = [];
 
     const loadMapData = async () => {
       try {
         setLoading(true);
-        const res = await fetch("/japan.topojson");
+        const res = await fetch("/japan-map.bin");
         if (!res.ok) {
           throw new Error("Failed to fetch map data");
         }
-        // biome-ignore lint/suspicious/noExplicitAny: JSON response is untyped
-        const topoData = (await res.json()) as any;
+        const buffer = await res.arrayBuffer();
+        const parsed = parsePrebakedMapBinary(buffer);
 
-        // TopoJSON を GeoJSON に変換
-        if (topoData?.objects?.japan) {
-          // biome-ignore lint/suspicious/noExplicitAny: topojson-client returns untyped geometry
-          const geojson = topojson.feature(topoData, topoData.objects.japan) as any;
-          if (active) setMapData(geojson.features);
+        if (active) {
+          loadedPrefectures = parsed;
+          setPrefectures(parsed);
         } else {
-          throw new Error("Invalid TopoJSON structure");
+          for (const item of parsed) {
+            item.geometry.dispose();
+          }
         }
         // biome-ignore lint/suspicious/noExplicitAny: fetch error object
       } catch (err: any) {
@@ -62,6 +65,9 @@ export const JapanMap3D: React.FC<JapanMap3DProps> = ({
 
     return () => {
       active = false;
+      for (const item of loadedPrefectures) {
+        item.geometry.dispose();
+      }
     };
   }, []);
 
@@ -115,15 +121,17 @@ export const JapanMap3D: React.FC<JapanMap3DProps> = ({
 
         {/* 地図コンポーネント群 */}
         <group position={[0, -0.5, 0]}>
-          {mapData.map((feature) => {
-            const prefId = feature.properties.id;
-            const candidate = candidateMap.get(prefId);
-            const isHighlighted = !!candidate || selectedPrefectureId === prefId;
+          {prefectures.map((pref) => {
+            const candidate = candidateMap.get(pref.id);
+            const isHighlighted = !!candidate || selectedPrefectureId === pref.id;
 
             return (
               <PrefectureMesh
-                key={prefId}
-                feature={feature}
+                key={pref.id}
+                id={pref.id}
+                name={pref.name}
+                geometry={pref.geometry}
+                centroid={pref.centroid}
                 highlighted={isHighlighted}
                 highlightColor={candidate?.color}
                 candidateLabel={candidate?.label}

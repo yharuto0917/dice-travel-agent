@@ -1,14 +1,15 @@
 "use client";
 
 import { Html } from "@react-three/drei";
-import * as d3 from "d3-geo";
-import type React from "react";
-import { useMemo } from "react";
-import { geoJsonToShapes, projection } from "@/lib/map";
+import React from "react";
+import * as THREE from "three";
+import { BASE_EXTRUDE_DEPTH, HIGHLIGHT_EXTRUDE_DEPTH, HIGHLIGHT_SCALE_Z } from "@/lib/map";
 
 interface PrefectureMeshProps {
-  // biome-ignore lint/suspicious/noExplicitAny: GeoJSON feature is complex
-  feature: any;
+  id: number;
+  name: string;
+  geometry: THREE.BufferGeometry;
+  centroid: [number, number];
   highlighted: boolean;
   highlightColor?: string;
   candidateLabel?: string;
@@ -18,77 +19,92 @@ interface PrefectureMeshProps {
 // 陸地の標準色（土台 #dce8ea より明るくしてジオラマの段差を出す）
 const BASE_COLOR = "#f1f7f8";
 
-export const PrefectureMesh: React.FC<PrefectureMeshProps> = ({
-  feature,
+// 非強調の都道府県で共有するマテリアル
+const baseLandMaterial = new THREE.MeshStandardMaterial({
+  color: BASE_COLOR,
+  roughness: 0.6,
+  metalness: 0.05,
+});
+
+// 強調色ごとのマテリアルキャッシュ（シャッフル時の再生成を防止）
+const highlightLandMaterials = new Map<string, THREE.MeshStandardMaterial>();
+function getHighlightLandMaterial(color: string): THREE.MeshStandardMaterial {
+  let material = highlightLandMaterials.get(color);
+  if (!material) {
+    material = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.6,
+      metalness: 0.05,
+    });
+    highlightLandMaterials.set(color, material);
+  }
+  return material;
+}
+
+// ピン用のジオメトリ・マテリアルもモジュール単位で共有し、シャッフル時の破棄/再生成をゼロにする
+const pinStemGeometry = new THREE.CylinderGeometry(0.02, 0.02, 0.2, 8);
+const pinHeadGeometry = new THREE.SphereGeometry(0.06, 16, 16);
+const pinStemMaterial = new THREE.MeshStandardMaterial({
+  color: "#1a2530",
+  roughness: 0.3,
+});
+const pinHeadMaterials = new Map<string, THREE.MeshStandardMaterial>();
+function getPinHeadMaterial(color: string): THREE.MeshStandardMaterial {
+  let material = pinHeadMaterials.get(color);
+  if (!material) {
+    material = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+    pinHeadMaterials.set(color, material);
+  }
+  return material;
+}
+
+const PrefectureMeshInner: React.FC<PrefectureMeshProps> = ({
+  id,
+  name,
+  geometry,
+  centroid,
   highlighted,
   highlightColor = "#ff6b6b",
   candidateLabel,
   onSelect,
 }) => {
-  const prefectureId = feature.properties.id;
-  const prefectureName = feature.properties.nam_ja;
-
-  // GeoJSONフィーチャをTHREE.Shapeに変換
-  const shapes = useMemo(() => geoJsonToShapes(feature), [feature]);
-
-  // 県の重心（ピンやラベルの配置用）
-  const centroid = useMemo(() => {
-    try {
-      const c = d3.geoCentroid(feature);
-      const proj = projection(c);
-      return proj ? [proj[0], -proj[1]] : [0, 0];
-    } catch {
-      return [0, 0];
-    }
-  }, [feature]);
-
-  // 候補地は少し高く・厚く押し出して目立たせる（アニメーションはせず静的に配置）
+  // 候補地は少し高く・厚く押し出して目立たせる（再押し出しせず Z スケールで変更）
   const raisedY = highlighted ? 0.15 : 0;
-  const depth = highlighted ? 0.25 : 0.15;
-  const color = highlighted ? highlightColor : BASE_COLOR;
-
-  // 押し出し（立体化）。軽量化のためベベルを無効化しセグメント数を抑える。
-  const extrudeSettings = useMemo(
-    () => ({
-      depth,
-      bevelEnabled: false,
-      steps: 1,
-      curveSegments: 4,
-    }),
-    [depth],
-  );
+  const depth = highlighted ? HIGHLIGHT_EXTRUDE_DEPTH : BASE_EXTRUDE_DEPTH;
+  const scaleZ = highlighted ? HIGHLIGHT_SCALE_Z : 1;
+  const material = highlighted ? getHighlightLandMaterial(highlightColor) : baseLandMaterial;
 
   // biome-ignore lint/suspicious/noExplicitAny: R3F pointer event type
   const handleClick = (e: any) => {
     e.stopPropagation();
-    onSelect?.(prefectureId, prefectureName);
+    onSelect?.(id, name);
   };
 
   return (
     <group position={[0, raisedY, 0]}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: R3F groups are 3D meshes, not HTML interactive elements */}
       <group rotation={[-Math.PI / 2, 0, 0]} onClick={handleClick}>
-        {shapes.map((shape, idx) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: Prefecture shapes are static, order never changes
-          <mesh key={`${prefectureId}-${idx}`}>
-            <extrudeGeometry args={[shape, extrudeSettings]} />
-            <meshStandardMaterial color={color} roughness={0.6} metalness={0.05} />
-          </mesh>
-        ))}
+        <mesh geometry={geometry} material={material} scale={[1, 1, scaleZ]} />
 
         {/* 候補地のピン・ラベル表示 */}
         {highlighted && (
           <group position={[centroid[0], centroid[1], depth + 0.1]}>
             {/* 3Dのピンの足（シリンダー）。デザインのインク色に合わせる */}
-            <mesh rotation={[Math.PI / 2, 0, 0]}>
-              <cylinderGeometry args={[0.02, 0.02, 0.2, 8]} />
-              <meshStandardMaterial color="#1a2530" roughness={0.3} />
-            </mesh>
+            <mesh
+              rotation={[Math.PI / 2, 0, 0]}
+              geometry={pinStemGeometry}
+              material={pinStemMaterial}
+            />
             {/* 3Dのピンの頭（スフィア） */}
-            <mesh position={[0, 0, 0.1]}>
-              <sphereGeometry args={[0.06, 16, 16]} />
-              <meshStandardMaterial color={highlightColor} roughness={0.2} metalness={0.1} />
-            </mesh>
+            <mesh
+              position={[0, 0, 0.1]}
+              geometry={pinHeadGeometry}
+              material={getPinHeadMaterial(highlightColor)}
+            />
 
             {/* HTMLラベル */}
             <Html
@@ -110,7 +126,7 @@ export const PrefectureMesh: React.FC<PrefectureMeshProps> = ({
                 {candidateLabel && (
                   <span className="text-[10px] leading-none opacity-90">{candidateLabel}</span>
                 )}
-                <span className="leading-none">{prefectureName}</span>
+                <span className="leading-none">{name}</span>
               </div>
             </Html>
           </group>
@@ -119,3 +135,5 @@ export const PrefectureMesh: React.FC<PrefectureMeshProps> = ({
     </group>
   );
 };
+
+export const PrefectureMesh = React.memo(PrefectureMeshInner);

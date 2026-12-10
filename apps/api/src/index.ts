@@ -13,7 +13,7 @@ import {
   verifyChatAccessRequest,
 } from "./lib/chat-access-token";
 import { agentCorsHeaders, isAllowedOrigin, withCors } from "./lib/cors";
-import { peekRateLimit } from "./lib/rate-limit";
+import { CLIENT_IP_HASH_HEADER, hashClientIp, peekRateLimit } from "./lib/rate-limit";
 import { clientId } from "./middleware/client-id";
 import assetsRoute from "./routes/assets";
 import plansRoute from "./routes/plans";
@@ -55,10 +55,11 @@ app.get("/me", (c) => c.json({ clientId: c.get("clientId") }));
 app.get("/rate-limits", async (c) => {
   const db = getDb(c.env);
   const id = c.get("clientId");
+  const clientIpHash = await hashClientIp(c.env.COOKIE_SECRET, c.req.header("cf-connecting-ip"));
   const now = new Date();
   const [plan, chat] = await Promise.all([
-    peekRateLimit(db, id, "plan", now),
-    peekRateLimit(db, id, "chat", now),
+    peekRateLimit(db, { clientId: id, clientIpHash }, "plan", now),
+    peekRateLimit(db, { clientId: id, clientIpHash }, "chat", now),
   ]);
   return c.json({ plan, chat } satisfies RateLimitsResponse);
 });
@@ -100,9 +101,15 @@ async function authorizeChatAgent(
     return new Response("chat access denied", { status: 403 });
   }
 
-  // 外部から同名ヘッダを注入されても、検証済み payload の値で必ず上書きする。
+  const clientIpHash = await hashClientIp(
+    env.COOKIE_SECRET,
+    request.headers.get("cf-connecting-ip"),
+  );
+
+  // 外部から同名ヘッダを注入されても、検証済みの値で必ず上書きする。
   const headers = new Headers(request.headers);
   headers.set(CHAT_ACCESS_EXPIRES_HEADER, String(result.payload.exp));
+  headers.set(CLIENT_IP_HASH_HEADER, clientIpHash);
   return new Request(request, { headers });
 }
 

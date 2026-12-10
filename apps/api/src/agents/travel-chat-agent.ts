@@ -24,7 +24,7 @@ import { getDb } from "../db/client";
 import { type PlanRow, plans } from "../db/schema";
 import type { Bindings } from "../env";
 import { CHAT_ACCESS_EXPIRES_HEADER, isChatAccessExpired } from "../lib/chat-access-token";
-import { consumeRateLimit } from "../lib/rate-limit";
+import { CLIENT_IP_HASH_HEADER, consumeRateLimit, hashClientIp } from "../lib/rate-limit";
 import { streamChatAnswer } from "./chat/answer";
 import { CHAT_MESSAGE_CONCURRENCY } from "./chat/concurrency";
 import { createChatToolContext } from "./chat/context";
@@ -51,6 +51,8 @@ const CHAT_ACCESS_CLOSE_CODE = 4001;
 interface ChatConnectionState {
   /** UNIX ミリ秒。 */
   accessExpiresAt: number;
+  /** 認可ゲートが算出したクライアントIPの HMAC ハッシュ（生 IP は保持しない）。 */
+  clientIpHash: string;
 }
 
 /** 対象日を特定できなかった修正指示への返答。 */
@@ -122,12 +124,13 @@ export class TravelChatAgent extends AIChatAgent<Bindings, TravelChatState> {
   async onConnect(connection: Connection<ChatConnectionState>, ctx: ConnectionContext) {
     const expSec = Number(ctx.request.headers.get(CHAT_ACCESS_EXPIRES_HEADER));
     const expiresAt = expSec * 1000;
-    if (isChatAccessExpired(expiresAt)) {
+    const clientIpHash = ctx.request.headers.get(CLIENT_IP_HASH_HEADER)?.trim() ?? "";
+    if (isChatAccessExpired(expiresAt) || !clientIpHash) {
       connection.close(CHAT_ACCESS_CLOSE_CODE, "Chat access expired");
       return;
     }
 
-    connection.setState({ accessExpiresAt: expiresAt });
+    connection.setState({ accessExpiresAt: expiresAt, clientIpHash });
     try {
       await this.schedule(
         new Date(expiresAt),
@@ -161,6 +164,16 @@ export class TravelChatAgent extends AIChatAgent<Bindings, TravelChatState> {
 
     connection.close(CHAT_ACCESS_CLOSE_CODE, "Chat access expired");
     throw new Error("chat access expired");
+  }
+
+  /** 接続 state に保存されたクライアントIPハッシュを取り出す（旧接続時は安全なフォールバックへ）。 */
+  private async resolveClientIpHash(): Promise<string> {
+    const { connection } = getCurrentAgent<TravelChatAgent>();
+    const fromState = (connection?.state as ChatConnectionState | null)?.clientIpHash;
+    if (typeof fromState === "string" && fromState.length > 0) {
+      return fromState;
+    }
+    return hashClientIp(this.env.COOKIE_SECRET, null);
   }
 
   /**
@@ -259,9 +272,15 @@ export class TravelChatAgent extends AIChatAgent<Bindings, TravelChatState> {
     }
     const content = parsed.data.content;
 
-    // レートリミット（#17: チャット 20回/日）。WebSocket 経由で Cookie ミドルウェアを
-    // 通らないため、計画の所有者 clientId を D1 の行から引いてカウントする。
-    const limit = await consumeRateLimit(getDb(this.env), row.clientId, "chat");
+    // レートリミット（#17: Cookie 20回/日 + ハッシュ化 IP 60回/日）。
+    // WebSocket 経由で Cookie ミドルウェアを通らないため、計画の所有者 clientId と
+    // 認可ゲートが付与したクライアント IP ハッシュで原子的にカウントする。
+    const clientIpHash = await this.resolveClientIpHash();
+    const limit = await consumeRateLimit(
+      getDb(this.env),
+      { clientId: row.clientId, clientIpHash },
+      "chat",
+    );
 
     if (userMessage) {
       await this.archiveMessage(userMessage.id, "user", content);

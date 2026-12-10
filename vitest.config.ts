@@ -2,6 +2,11 @@ import { defineConfig } from "vitest/config";
 
 // モノレポ全体のテストをルートから一括実行する（apps/* と packages/* の src 配下）。
 export default defineConfig({
+  oxc: {
+    decorator: {
+      legacy: true,
+    },
+  },
   plugins: [
     {
       name: "markdown-raw",

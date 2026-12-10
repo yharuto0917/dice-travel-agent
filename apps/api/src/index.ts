@@ -13,6 +13,12 @@ import {
   verifyChatAccessRequest,
 } from "./lib/chat-access-token";
 import { agentCorsHeaders, isAllowedOrigin, withCors } from "./lib/cors";
+import {
+  isPlanningAgentPath,
+  isWebSocketUpgrade,
+  planningAgentPlanIdFromPath,
+  verifyPlanningAccessCookie,
+} from "./lib/planning-access";
 import { peekRateLimit } from "./lib/rate-limit";
 import { clientId } from "./middleware/client-id";
 import assetsRoute from "./routes/assets";
@@ -107,20 +113,64 @@ async function authorizeChatAgent(
 }
 
 /**
+ * 計画生成 Agent への接続を認可する。
+ *
+ * TravelPlanningAgent は WebSocket / HTTP で公開されるため Cookie ミドルウェアを経由しない。
+ * 署名付き `cid` Cookie、WebSocket upgrade 時の `Origin`、および D1 上の `plans.clientId`
+ * 所有権を突き合わせて、未認証接続・他クライアントからの横展開・CSWSH を遮断する。
+ *
+ * 未認証の呼び出しには D1 を問い合わせる前に 401 を返し、他者の planId の存在有無を漏らさない。
+ */
+async function authorizePlanningAgent(
+  request: Request,
+  env: Bindings,
+  planId: string,
+): Promise<Response | null> {
+  const isWs = isWebSocketUpgrade(request);
+  const origin = request.headers.get("origin");
+  if (isWs && origin && !isAllowedOrigin(origin, env)) {
+    return new Response("origin not allowed", { status: 403 });
+  }
+
+  const currentClientId = await verifyPlanningAccessCookie(request, env.COOKIE_SECRET);
+  if (!currentClientId) {
+    return new Response("planning access denied", { status: 401 });
+  }
+
+  if (isWs && !origin) {
+    return new Response("origin not allowed", { status: 403 });
+  }
+
+  const db = getDb(env);
+  const [row] = await db
+    .select({ clientId: plans.clientId })
+    .from(plans)
+    .where(eq(plans.id, planId));
+  if (!row) return new Response("plan not found", { status: 404 });
+  if (row.clientId !== currentClientId) {
+    return new Response("planning access denied", { status: 403 });
+  }
+
+  return null;
+}
+
+/**
  * Worker エントリ。`/agents/*` は Agents SDK のルーティングへ、それ以外は
  * 既存の Hono アプリ（CORS・clientId ミドルウェア込み）へフォールバックする。
  *
  * クライアントは `/agents/travel-planning-agent/{planId}` に WebSocket 接続し、
- * `setState` でブロードキャストされる AgentState を購読する。
- * 常駐チャット（`/agents/travel-chat-agent/{planId}`）だけは接続前に
- * chat access token の認可ゲートを通す。計画生成 Agent 側の認可強化は #23 で扱う。
+ * `setState` でブロードキャストされる AgentState を購読する。接続前に署名付き `cid` Cookie、
+ * WebSocket upgrade 時の許可 `Origin`、および D1 上の計画所有権を検証する。
+ * 常駐チャット（`/agents/travel-chat-agent/{planId}`）も接続前に
+ * chat access token の認可ゲートを通す。
  *
  * 経路判定は接頭辞の前方一致ではなく、振り分け側（partyserver）と同じセグメント分解で行う
- * （{@link chatAgentPlanIdFromPath} 参照）。前方一致だと `/agents//travel-chat-agent/...` が
+ * （{@link chatAgentPlanIdFromPath} / {@link planningAgentPlanIdFromPath} 参照）。
+ * 前方一致だと `/agents//travel-chat-agent/...` や `/agents//travel-planning-agent/...` が
  * ゲートを素通りしたまま DO へ到達する。
  *
  * CORS ヘッダは SDK 任せ（`cors: true`）にせず、ここで組み立てたものを渡す。WebSocket は
- * CORS の対象外なので接続は成立するが、Agent の HTTP エンドポイント（`/get-messages`）は
+ * CORS の対象外なので接続は成立するが、Agent の HTTP エンドポイント（`/get-messages` 等）は
  * 資格情報付き fetch であり、ワイルドカードのままではブラウザに遮断される。
  */
 export default {
@@ -145,6 +195,16 @@ export default {
       // クライアントは 401（＝トークンの取り直しが必要）を認識できず fetch 例外だけが残る。
       if (authorized instanceof Response) return withCors(authorized, corsHeaders);
       request = authorized;
+    } else if (isPlanningAgentPath(pathname)) {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+
+      const planId = planningAgentPlanIdFromPath(pathname);
+      if (!planId) return withCors(new Response("plan not found", { status: 404 }), corsHeaders);
+
+      const denied = await authorizePlanningAgent(request, env, planId);
+      if (denied) return withCors(denied, corsHeaders);
     }
     return (
       (await routeAgentRequest(request, env, { cors: corsHeaders })) ?? app.fetch(request, env, ctx)

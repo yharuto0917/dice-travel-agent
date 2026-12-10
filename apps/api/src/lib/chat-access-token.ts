@@ -20,7 +20,7 @@ const AGENT_ROUTE_PREFIX = "agents";
 const CHAT_AGENT_NAMESPACE = "travel-chat-agent";
 
 /** 実際に発行される planId は UUID。Cookie 名・DO 名へ安全に埋め込める文字だけを許可する。 */
-const PLAN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+export const PLAN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** 検証済みの失効時刻を Agent へだけ渡す内部ヘッダ。外部入力は認可ゲートで上書きする。 */
 export const CHAT_ACCESS_EXPIRES_HEADER = "x-tabidice-chat-access-exp";

@@ -26,13 +26,38 @@ export function hasPending(questions: HitlQuestion[]): boolean {
   return questions.some((q) => q.status === "pending");
 }
 
-/** id 一致の質問を answered にして回答を記録する（他は不変）。 */
+/** HITL 回答の最大文字数。DO state / タイムラインの肥大とプロンプト圧迫を防ぐ。 */
+export const MAX_HITL_ANSWER_LENGTH = 500;
+
+/** id 一致の pending 質問を answered にして回答を記録する（既回答・スキップ済みは不変）。 */
 export function answerInList(
   questions: HitlQuestion[],
   id: string,
   answer: string,
 ): HitlQuestion[] {
-  return questions.map((q) => (q.id === id ? { ...q, answer, status: "answered" } : q));
+  return questions.map((q) =>
+    q.id === id && q.status === "pending" ? { ...q, answer, status: "answered" } : q,
+  );
+}
+
+/**
+ * answerQuestion の入力を検証し、更新後の質問配列と上限適用済みの回答を返す。
+ * 対象 ID が pending に存在しない、または回答が空文字のみの場合は null を返す。
+ */
+export function resolveAnswerQuestion(
+  questions: HitlQuestion[],
+  id: string,
+  answer: string,
+): { questions: HitlQuestion[]; answer: string } | null {
+  if (typeof id !== "string" || typeof answer !== "string") return null;
+  if (!questions.some((q) => q.id === id && q.status === "pending")) return null;
+  const normalized = answer.trim();
+  if (normalized.length === 0) return null;
+  const boundedAnswer = normalized.slice(0, MAX_HITL_ANSWER_LENGTH);
+  return {
+    questions: answerInList(questions, id, boundedAnswer),
+    answer: boundedAnswer,
+  };
 }
 
 /** id 一致の pending 質問を skipped にする（既に回答済みなら不変）。 */
@@ -40,6 +65,16 @@ export function skipInList(questions: HitlQuestion[], id: string): HitlQuestion[
   return questions.map((q) =>
     q.id === id && q.status === "pending" ? { ...q, status: "skipped" } : q,
   );
+}
+
+/**
+ * skipQuestion の入力を検証し、更新後の質問配列を返す。
+ * 対象 ID が pending に存在しない場合は null を返す。
+ */
+export function resolveSkipQuestion(questions: HitlQuestion[], id: string): HitlQuestion[] | null {
+  if (typeof id !== "string") return null;
+  if (!questions.some((q) => q.id === id && q.status === "pending")) return null;
+  return skipInList(questions, id);
 }
 
 /** 指定 id 群の pending 質問をまとめて skipped にする（タイムアウト用）。 */

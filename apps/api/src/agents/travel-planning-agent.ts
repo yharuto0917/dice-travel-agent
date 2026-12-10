@@ -27,9 +27,9 @@ import { planPersistenceStatus } from "./flow/plan-status";
 import { buildStepPlan } from "./flow/step-plan";
 import {
   answeredMap,
-  answerInList,
   hasPending,
-  skipInList,
+  resolveAnswerQuestion,
+  resolveSkipQuestion,
   skipManyInList,
 } from "./hitl/questions";
 import { hasLlm } from "./llm/provider";
@@ -511,21 +511,27 @@ export class TravelPlanningAgent extends Agent<Bindings, AgentState> {
 
   @callable()
   async answerQuestion(id: string, answer: string): Promise<void> {
-    const questions = answerInList(this.state.questions, id, answer);
-    this.setState({ ...this.state, questions });
+    // 未提示・既回答・スキップ済みの ID や空回答は無視する（タイムライン汚染や状態改竄を防ぐ）。
+    const resolved = resolveAnswerQuestion(this.state.questions, id, answer);
+    if (!resolved) return;
+
+    this.setState({ ...this.state, questions: resolved.questions });
     this.pushTimeline({
       kind: "hitl",
       label: "回答を受け取りました",
       status: "done",
       groupId: `hitl-${id}`,
-      detail: answer,
+      detail: resolved.answer,
     });
-    await this.maybeResume(questions);
+    await this.maybeResume(resolved.questions);
   }
 
   @callable()
   async skipQuestion(id: string): Promise<void> {
-    const questions = skipInList(this.state.questions, id);
+    // pending に存在しない ID は無視する（タイムラインへの不要な書き込みを防ぐ）。
+    const questions = resolveSkipQuestion(this.state.questions, id);
+    if (!questions) return;
+
     this.setState({ ...this.state, questions });
     this.pushTimeline({
       kind: "hitl",

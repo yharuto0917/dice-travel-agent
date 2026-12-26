@@ -105,7 +105,7 @@ pnpm --filter @repo/api db:migrate       # 本番 D1 へ適用
 
 ## 🌐 環境構成（local / stg / prod）
 
-TabiDice は **local**・**stg（検証環境）**・**prod（本番環境）** の 3 環境で構成されています。実環境での動作確認・疎通テスト・Eval 検証は本番環境を使わず、必ず **stg 環境**で行います。
+TabiDice は **local**・**stg（検証環境）**・**prod（本番環境）** の 3 環境で構成されています。通常の機能開発は `dev` ブランチへ統合し（`dev` push では stg 自動デプロイを実行しません）、stg へ反映するタイミングで `dev` を `staging` ブランチへマージして自動デプロイします。実環境での動作確認・疎通テスト・Eval 検証は本番環境を使わず、必ず **stg 環境**で行います。
 
 ```mermaid
 flowchart LR
@@ -116,7 +116,7 @@ flowchart LR
   end
 
   subgraph Staging["stg (検証環境)"]
-    S_TRG["dev push"] --> S_ENV["GitHub Env: staging"]
+    S_TRG["staging push (dev からマージ)"] --> S_ENV["GitHub Env: staging"]
     S_ENV --> S_PIPE["D1 Migration → API → Web → Health Check"]
     S_PIPE --> S_WEB["Web: dice-travel-agent-web-stg"]
     S_WEB -->|"Service Binding / HTTPS"| S_API["API: dice-travel-agent-api-stg"]
@@ -142,7 +142,7 @@ flowchart LR
 
 | 項目 | local | stg（検証環境） | prod（本番環境） |
 | --- | --- | --- | --- |
-| **トリガー / ブランチ** | ローカル実行 (`pnpm dev`) | `dev` push（自動デプロイ） | `main` push（自動デプロイ） |
+| **トリガー / ブランチ** | ローカル実行 (`pnpm dev`) | `staging` push（自動デプロイ、`dev` からマージ。`dev` は開発統合用で自動デプロイ対象外） | `main` push（自動デプロイ） |
 | **GitHub Environment** | — | `staging` | `production` |
 | **デプロイフロー** | ローカル同時起動 | stg D1 マイグレーション自動適用 → API stg → Web stg → ヘルスチェック | prod D1 マイグレーション → API prod → Web prod |
 | **Web URL** | `http://localhost:3000` | `https://dice-travel-agent-stg.yharuto.dev` | `https://dice-travel-agent.yharuto.dev` |

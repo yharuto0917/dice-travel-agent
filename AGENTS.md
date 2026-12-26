@@ -14,11 +14,12 @@
 
 ## branch strategy
 
-- プロダクションはmainブランチとする。
-- 開発はdevブランチよりそれぞれブランチを切って行う。
+- プロダクションは `main` ブランチとする（`main` push で本番環境へ自動デプロイ）。
+- stg 環境へのデプロイ専用ブランチとして `staging` ブランチを設ける（`dev` から `staging` へマージ・push したタイミングで stg 環境へ自動デプロイ）。
+- `dev` は開発統合ブランチとする。通常の機能開発・修正は `dev` ブランチから作業ブランチを切って行い、`dev` push では stg 自動デプロイは実行しない。
 - 不要になったローカル、リモートブランチは適宜削除する。
 - ブランチ名は"feat/readme", "docs/cloudflare-workers-get-started", "fix/worker-error-fix" のように、"操作種別/内容" の形式でわかりやすくする。
-- PRのベースブランチはdevとし、mainには絶対にマージしないこと。mainはいかなる際もユーザーの指示なしにマージ、編集しないこと。
+- 通常の機能開発 PR のベースブランチは `dev` とし、`main` には絶対にマージしないこと。`main` はいかなる際もユーザーの指示なしにマージ、編集しないこと。
 
 ## git commit messages
 
@@ -30,7 +31,7 @@
 
 - PRのタイトルは日本語で記述すること
 - PRのボディは日本語で詳細の変更点、変更理由、対象Issue・コードを詳細に記述すること
-- PRのベースブランチはdevとし、mainには絶対にマージしないこと。mainはいかなる際もユーザーの指示なしにマージ、編集しないこと。
+- PRのベースブランチは原則 `dev` とし（stg デプロイ時は `dev` から `staging` へマージ）、`main` には絶対にマージしないこと。`main` はいかなる際もユーザーの指示なしにマージ、編集しないこと。
 - PRは必ず `.github/pull_request_template.md` のチェックリストを埋めてから提出すること
 - PRのチェックリストはユーザーがチェックリストを修正した場合、そのチェックリストに従うこと
 
@@ -58,7 +59,8 @@
 
 - **実環境での動作確認は必ず stg 環境で行う**: 動作確認・疎通確認・E2E・Eval 検証などの実環境テストに本番環境（`https://dice-travel-agent.yharuto.dev` / `https://dice-travel-agent.api.yharuto.dev`）を使わず、必ず stg 環境（`https://dice-travel-agent-stg.yharuto.dev` / `https://dice-travel-agent-stg.api.yharuto.dev`）で実施すること。
 - **デプロイフロー**:
-  - `dev` push → GitHub Environment `staging` → stg D1 マイグレーション自動適用 → API stg（`dice-travel-agent-api-stg`）→ Web stg（`dice-travel-agent-web-stg`）→ ヘルスチェック
+  - `dev` は開発統合ブランチ（`dev` push では stg 自動デプロイを実行せず、CI のみ実行）
+  - `staging` push（`dev` から `staging` へのマージ）→ GitHub Environment `staging` → stg D1 マイグレーション自動適用 → API stg（`dice-travel-agent-api-stg`）→ Web stg（`dice-travel-agent-web-stg`）→ ヘルスチェック
   - `main` push → GitHub Environment `production` → prod D1 マイグレーション → API prod（`dice-travel-agent-api`）→ Web prod（`dice-travel-agent-web`）
 - **本番設定変更前の確認ルール**: `apps/api/wrangler.json`・`apps/web/wrangler.json` のトップレベル（本番）設定、GitHub Environment `production` の Secrets・Vars、本番 D1 / KV / R2 / AI Gateway / Turnstile / レートリミット上限、本番デプロイワークフローなど本番環境に影響する設定を変更する前は、必ずユーザーに事前確認を行い合意を得ること。stg 設定（`env.staging` 等）を編集する際も、トップレベルの本番設定に意図しない差分が入っていないことを `git diff` で確認すること。
 - **シークレット管理**: API キー・トークン・署名鍵等の実値はコード・コミット・PR・ログに絶対に出力・コミットしないこと。
@@ -73,5 +75,5 @@
 - `pnpm --filter @repo/api db:migrate:local`: ローカルD1へマイグレーションを適用
 - `pnpm db:migrate:stg`: stg D1（`dice-travel-agent-db-stg`）へマイグレーションを適用
 - `pnpm --filter @repo/api db:migrate`: 本番D1（`dice-travel-agent-db`）へマイグレーションを適用
-- `pnpm deploy:stg`: stg環境へのデプロイ（`api` Worker（`@repo/api`）を先にデプロイしてから `web` Worker（`@repo/web`）をデプロイする）
+- `pnpm deploy:stg`: stg環境へのデプロイ（`api` Worker（`@repo/api`）を先にデプロイしてから `web` Worker（`@repo/web`）をデプロイする。通常は `staging` push によるCDで実行）
 - `pnpm deploy`: 本番環境へのデプロイ（`api` Worker（`@repo/api`）を先にデプロイしてから `web` Worker（`@repo/web`）をデプロイする。通常は `main` push によるCDで実行）

@@ -11,5 +11,15 @@
   "services": [
     { "binding": "WORKER_SELF_REFERENCE", "service": "dice-travel-agent-web" },
     { "binding": "API", "service": "dice-travel-agent-api" }
-  ]
+  ],
+  "env": {
+    "staging": {
+      "name": "dice-travel-agent-web-stg",
+      "routes": [{ "pattern": "dice-travel-agent-stg.yharuto.dev", "custom_domain": true }],
+      "services": [
+        { "binding": "WORKER_SELF_REFERENCE", "service": "dice-travel-agent-web-stg" },
+        { "binding": "API", "service": "dice-travel-agent-api-stg" }
+      ]
+    }
+  }
 }

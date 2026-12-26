@@ -46,5 +46,49 @@
       "binding": "BUCKET",
       "bucket_name": "dice-travel-agent-assets"
     }
-  ]
+  ],
+  "env": {
+    "staging": {
+      "name": "dice-travel-agent-api-stg",
+      "routes": [{ "pattern": "dice-travel-agent-stg.api.yharuto.dev", "custom_domain": true }],
+      "observability": {
+        "enabled": true
+      },
+      "vars": {
+        "AI_GATEWAY_ACCOUNT_ID": "86f364979b0a3494e007b930762245cb",
+        "AI_GATEWAY_NAME": "dice-travel-agent-stg",
+        "WEB_ORIGIN": "https://dice-travel-agent-stg.yharuto.dev",
+        "ASSET_BASE_URL": "https://dice-travel-agent-stg.api.yharuto.dev"
+      },
+      "ai": {
+        "binding": "AI"
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "TravelPlanningAgent", "class_name": "TravelPlanningAgent" },
+          { "name": "TravelChatAgent", "class_name": "TravelChatAgent" }
+        ]
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "dice-travel-agent-db-stg",
+          "database_id": "04f5cf20-8e20-4f2f-bff1-b8c9f395997a",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "KV",
+          "id": "bbeb8187c9164c5099f6d1d97c5bcfc7"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "BUCKET",
+          "bucket_name": "dice-travel-agent-assets-stg"
+        }
+      ]
+    }
+  }
 }

@@ -18,6 +18,7 @@ jobs:
   deploy-api:
     name: Deploy API Worker
     runs-on: ubuntu-latest
+    environment: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -37,33 +38,77 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # ランタイム Secrets を GitHub Secrets から同期する。
+      # ランタイム Secrets（認証・署名鍵および外部 API キー）を GitHub Secrets から同期する。
       # 値をログへ出さないよう env 経由で受け取り、jq で JSON 生成 → bulk → 即削除する。
       - name: Sync runtime secrets
         working-directory: apps/api
         env:
+          # 必須: ランタイム基盤（LLM / AI Gateway / Turnstile / Cookie・トークン署名）
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           COOKIE_SECRET: ${{ secrets.COOKIE_SECRET }}
           CHAT_ACCESS_SECRET: ${{ secrets.CHAT_ACCESS_SECRET }}
+          # 必須: 外部 API キー（本番 API Worker 登録済み）
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          HOTTOPEPPER_KEY: ${{ secrets.HOTTOPEPPER_KEY }}
+          RAKUTEN_APP_ID: ${{ secrets.RAKUTEN_APP_ID }}
+          RAKUTEN_ACCESS_KEY: ${{ secrets.RAKUTEN_ACCESS_KEY }}
+          FOURSQUARE_KEY: ${{ secrets.FOURSQUARE_KEY }}
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          UNSPLASH_SECRET_KEY: ${{ secrets.UNSPLASH_SECRET_KEY }}
+          # 任意: Unsplash 失敗時のフォールバック画像検索（設定時のみ同期）
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
+          set -euo pipefail
+          trap 'rm -f secrets.json' EXIT
+
           # 未設定の GitHub Secret を空文字のまま同期すると Worker 側で静かに壊れる
           # （CHAT_ACCESS_SECRET が漏れて計画生成・チャット接続が 500 になった事故の再発防止）。
-          for name in GEMINI_API_KEY AI_GATEWAY_TOKEN TURNSTILE_SECRET_KEY COOKIE_SECRET CHAT_ACCESS_SECRET; do
-            if [ -z "${!name}" ]; then
-              echo "::error::GitHub Secret ${name} が未設定です。設定してから再実行してください。"
-              exit 1
+          REQUIRED_SECRETS=(
+            GEMINI_API_KEY
+            AI_GATEWAY_TOKEN
+            TURNSTILE_SECRET_KEY
+            COOKIE_SECRET
+            CHAT_ACCESS_SECRET
+            GOOGLE_MAPS_API_KEY
+            HOTTOPEPPER_KEY
+            RAKUTEN_APP_ID
+            RAKUTEN_ACCESS_KEY
+            FOURSQUARE_KEY
+            UNSPLASH_ACCESS_KEY
+            UNSPLASH_SECRET_KEY
+          )
+
+          missing=0
+          for name in "${REQUIRED_SECRETS[@]}"; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::GitHub Secret ${name} が未設定です。対象 Environment（または Repository）に設定してから再実行してください。"
+              missing=1
             fi
           done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+          umask 077
           jq -n \
-            '{GEMINI_API_KEY: env.GEMINI_API_KEY,
+            '{
+              GEMINI_API_KEY: env.GEMINI_API_KEY,
               AI_GATEWAY_TOKEN: env.AI_GATEWAY_TOKEN,
               TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
               COOKIE_SECRET: env.COOKIE_SECRET,
-              CHAT_ACCESS_SECRET: env.CHAT_ACCESS_SECRET}' > secrets.json
+              CHAT_ACCESS_SECRET: env.CHAT_ACCESS_SECRET,
+              GOOGLE_MAPS_API_KEY: env.GOOGLE_MAPS_API_KEY,
+              HOTTOPEPPER_KEY: env.HOTTOPEPPER_KEY,
+              RAKUTEN_APP_ID: env.RAKUTEN_APP_ID,
+              RAKUTEN_ACCESS_KEY: env.RAKUTEN_ACCESS_KEY,
+              FOURSQUARE_KEY: env.FOURSQUARE_KEY,
+              UNSPLASH_ACCESS_KEY: env.UNSPLASH_ACCESS_KEY,
+              UNSPLASH_SECRET_KEY: env.UNSPLASH_SECRET_KEY
+            }
+            + (if (env.PEXELS_API_KEY // "") != "" then {PEXELS_API_KEY: env.PEXELS_API_KEY} else {} end)' > secrets.json
           pnpm exec wrangler secret bulk secrets.json
-          rm -f secrets.json
 
       # D1 本番マイグレーション適用（drizzle-kit push 禁止・適用済み追跡で冪等）
       - name: Apply D1 migrations
@@ -76,6 +121,7 @@ jobs:
     name: Deploy Web Worker
     needs: deploy-api
     runs-on: ubuntu-latest
+    environment: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

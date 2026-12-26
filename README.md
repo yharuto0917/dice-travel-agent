@@ -88,6 +88,89 @@ TabiDice は、Cloudflare のエッジコンピューティング環境（Cloudf
 
 トークンの署名鍵は `CHAT_ACCESS_SECRET` です。ローカル開発では `apps/api/.dev.vars` に設定してください。本番は GitHub Secrets に `CHAT_ACCESS_SECRET` を登録すると、デプロイワークフロー（`.github/workflows/deploy.yml`）が他のランタイム Secrets と一緒に Worker へ同期します。**GitHub Secrets 側が未登録のままだと `POST /plans`（計画生成）と `POST /plans/:id/chat-access` が 500 で失敗する**ため、デプロイは同期前に未設定を検知して失敗するようにしています。Turnstile 側はローカルでは公式テストサイトキー／`TURNSTILE_SECRET_KEY` 未設定時の検証バイパスがそのまま働きます。
 
+### 環境別 Secrets / Vars 管理（staging / production）
+CI/CD デプロイ時の秘匿情報（Secrets）および公開設定（Vars）は、GitHub Environments の `staging` と `production` に分離して管理します。
+
+* **デプロイブランチ保護（Custom branch policies）**:
+  * `staging`: `dev` ブランチのみデプロイ許可
+  * `production`: `main` ブランチのみデプロイ許可
+* **解決優先順位**: GitHub Actions では Environment レベルの値が Repository レベルより優先されます。アカウント共通の `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 等は Repository Secrets から継承されます。
+* **本番マージ前の必須作業**: 現行本番デプロイ互換のため既存の Repository Secrets（7個）は保持していますが、外部 API キー（7個）は `.dev.vars` から自動投入していません。**`main` マージ前に本番用の外部 API キーを `production` Environment へ手動登録してください**（未設定の必須 Secret があると `.github/workflows/deploy.yml` の `Sync runtime secrets` で fail-fast します）。
+
+#### Secrets 一覧
+
+| キー名 | 要否 | 管理スコープ | 用途 | staging / production の違い |
+| --- | --- | --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | 必須 | Repository | Workers デプロイ・Secrets 同期・D1 マイグレーション認証 | 同一 Cloudflare アカウントのため共通継承 |
+| `CLOUDFLARE_ACCOUNT_ID` | 必須 | Repository | デプロイ先 Cloudflare アカウント ID | 同一 Cloudflare アカウントのため共通継承 |
+| `GEMINI_API_KEY` | 必須（CI fail-fast） | Environment | Google AI Studio API キー（LLM・画像生成） | 環境別に登録（本番は Repository 継承可） |
+| `AI_GATEWAY_TOKEN` | 必須（CI fail-fast） | Environment | Cloudflare AI Gateway 認証トークン | 環境別に登録（本番は Repository 継承可） |
+| `TURNSTILE_SECRET_KEY` | 必須（CI fail-fast） | Environment | Cloudflare Turnstile サーバー側検証シークレット | **環境別 Widget に対応した別キーを必須分離** |
+| `COOKIE_SECRET` | 必須（CI fail-fast） | Environment | 匿名クライアント識別 Cookie (`cid`) の署名鍵 | **環境ごとに独立したランダム値で必須分離** |
+| `CHAT_ACCESS_SECRET` | 必須（CI fail-fast） | Environment | 常駐チャット WebSocket トークンの署名鍵 | **環境ごとに独立したランダム値で必須分離** |
+| `GOOGLE_MAPS_API_KEY` | 必須（CI fail-fast） | Environment | Google Maps API（ジオコーディング / POI / 経路検索） | 環境別に登録（`production` は手動登録） |
+| `HOTTOPEPPER_KEY` | 必須（CI fail-fast） | Environment | ホットペッパーグルメ API（飲食店検索、※スペル注意） | 環境別に登録（`production` は手動登録） |
+| `RAKUTEN_APP_ID` | 必須（CI fail-fast） | Environment | 楽天トラベル API アプリケーション ID（宿泊検索） | 環境別に登録（`production` は手動登録） |
+| `RAKUTEN_ACCESS_KEY` | 必須（CI fail-fast） | Environment | 楽天 API アクセスキー（本番 Worker 登録済み） | 環境別に登録（`production` は手動登録） |
+| `FOURSQUARE_KEY` | 必須（CI fail-fast） | Environment | Foursquare Places API キー（周辺スポット検索） | 環境別に登録（`production` は手動登録） |
+| `UNSPLASH_ACCESS_KEY` | 必須（CI fail-fast） | Environment | Unsplash API アクセスキー（画像検索） | 環境別に登録（`production` は手動登録） |
+| `UNSPLASH_SECRET_KEY` | 必須（CI fail-fast） | Environment | Unsplash API シークレットキー（本番 Worker 登録済み） | 環境別に登録（`production` は手動登録） |
+| `PEXELS_API_KEY` | 任意（非空時のみ同期） | Environment | Pexels API キー（Unsplash 失敗時の画像検索フォールバック） | 未設定でもデプロイ可（設定時のみ同期） |
+
+#### Vars（公開環境変数）一覧
+
+Web Worker（`apps/web`）の OpenNext ビルド時に注入される公開値です。
+
+| 変数名 | 要否 | staging | production |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_API_BASE_URL` | 必須 | `https://dice-travel-agent-stg.api.yharuto.dev` | `https://dice-travel-agent.api.yharuto.dev` |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | 必須 | stg 用 Turnstile Widget の Site Key | prod 用 Turnstile Widget の Site Key |
+
+#### GitHub Environments 設定・登録手順
+
+GitHub リポジトリの `Settings > Environments` または `gh` CLI から `staging` / `production` Environment とブランチ保護を設定します。シークレットの実値は絶対にリポジトリやログへ残さず、`gh` CLI の対話入力または標準入力パイプ経由で登録してください。
+
+```bash
+# 1. GitHub Environments とデプロイブランチ保護の作成（初回のみ）
+gh api -X PUT repos/yharuto0917/dice-travel-agent/environments/production \
+  --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/yharuto0917/dice-travel-agent/environments/production/deployment-branch-policies \
+  -f name=main -f type=branch
+
+gh api -X PUT repos/yharuto0917/dice-travel-agent/environments/staging \
+  --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/yharuto0917/dice-travel-agent/environments/staging/deployment-branch-policies \
+  -f name=dev -f type=branch
+
+# 2. 署名鍵は環境ごとに独立したランダム値を生成して登録（staging / production で使い回さない）
+openssl rand -hex 32 | tr -d '\n' | gh secret set COOKIE_SECRET --env staging
+openssl rand -hex 32 | tr -d '\n' | gh secret set CHAT_ACCESS_SECRET --env staging
+
+# 3. 外部 API キーを Environment へ登録（コマンド引数に実値を渡さず対話入力で設定）
+#    ※ production は main マージ前に本番用の値を手動登録すること（.dev.vars を流用しない）
+gh secret set GOOGLE_MAPS_API_KEY --env production
+gh secret set HOTTOPEPPER_KEY --env production
+gh secret set RAKUTEN_APP_ID --env production
+gh secret set RAKUTEN_ACCESS_KEY --env production
+gh secret set FOURSQUARE_KEY --env production
+gh secret set UNSPLASH_ACCESS_KEY --env production
+gh secret set UNSPLASH_SECRET_KEY --env production
+
+# 4. 公開環境変数（Vars）の登録
+gh variable set NEXT_PUBLIC_API_BASE_URL --env staging --body "https://dice-travel-agent-stg.api.yharuto.dev"
+gh variable set NEXT_PUBLIC_TURNSTILE_SITE_KEY --env staging --body "<stg-turnstile-site-key>"
+gh variable set NEXT_PUBLIC_API_BASE_URL --env production --body "https://dice-travel-agent.api.yharuto.dev"
+gh variable set NEXT_PUBLIC_TURNSTILE_SITE_KEY --env production --body "<prod-turnstile-site-key>"
+
+# 5. 登録状況・ブランチ保護の確認（Secrets はキー名と更新日時のみ表示）
+gh secret list --env staging
+gh secret list --env production
+gh variable list --env staging
+gh variable list --env production
+gh api repos/yharuto0917/dice-travel-agent/environments/production/deployment-branch-policies
+gh api repos/yharuto0917/dice-travel-agent/environments/staging/deployment-branch-policies
+```
+
 ### Durable Object のマイグレーション
 常駐チャット用に `TravelChatAgent` (SQLite-backed Durable Object) を追加しています（`apps/api/wrangler.json` の migration tag `v2`）。D1 側のスキーマ変更はマイグレーションファイルで管理し、`drizzle-kit push` は使用しません。
 

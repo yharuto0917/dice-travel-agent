@@ -77,6 +77,31 @@ TabiDice は、Cloudflare のエッジコンピューティング環境（Cloudf
 1. **Cloudflare Turnstile**: 人間性検証をフロントエンドで行いボットによる大量アクセスを防ぎます。
 2. **レートリミット (Cookie/IP単位)**: 一定時間内のプラン生成・チャット送信回数をデータベース/メモリ上でカウントし制御します。
 
+### staging 環境のドメイン・Turnstile・CORS・レートリミット設定
+staging 環境でも本番と同等の二段防御（Turnstile → レートリミット）と認証 Cookie 挙動を検証できるよう、以下の構成を採用しています。
+
+#### ドメイン構成（`yharuto.dev` 配下のカスタムドメイン）
+| 用途 | staging ドメイン | Worker 名 |
+| --- | --- | --- |
+| Web (Next.js / OpenNext) | `https://dice-travel-agent-stg.yharuto.dev` | `dice-travel-agent-web-stg` |
+| API (Hono / Durable Objects) | `https://dice-travel-agent-stg.api.yharuto.dev` | `dice-travel-agent-api-stg` |
+
+* **カスタムドメインを採用した理由**: 匿名クライアント識別用の署名付き `cid` Cookie および chat access token Cookie に `SameSite=Lax; Secure; HttpOnly` を設定しています。`*.workers.dev` は Public Suffix List に登録されているためサブドメイン同士でも cross-site 扱いとなり、資格情報付き `fetch` (`credentials: "include"`) や WebSocket で Cookie が送信されません。本番と同じ `yharuto.dev` 配下のカスタムドメインに揃えることで、same-site の Cookie 挙動を再現しています。
+
+#### Turnstile（stg 専用ウィジェット）
+* Cloudflare Turnstile はホスト名単位で許可ドメインを判定するため、本番ウィジェット (`dice-travel-agent`) とは別に stg 専用ウィジェット (`dice-travel-agent-stg` / 許可ドメイン: `dice-travel-agent-stg.yharuto.dev` / モード: `managed`) を運用しています。
+* GitHub Environment `staging` の `NEXT_PUBLIC_TURNSTILE_SITE_KEY`（Var）と `TURNSTILE_SECRET_KEY`（Secret）で管理し、stg でもローカル以外のホスト名として本番同様に `siteverify` を実行します（`localhost` / `127.0.0.1` のみ公式テストサイトキー＆検証バイパス）。
+
+#### CORS 許可オリジン・レートリミット環境変数
+本番の既定動作（`WEB_ORIGIN` 単一許可、計画生成 `2回/日`・チャット `20回/日`）は変更せず、以下の任意環境変数で環境別に調整できます。
+
+| 環境変数 | 種別 | 既定値（未設定/不正値時） | stg 設定値 | 用途・仕様 |
+| --- | --- | --- | --- | --- |
+| `CORS_ALLOWED_ORIGINS` | 任意 | なし | 未設定（`WEB_ORIGIN` のみ） | カンマ区切りの追加 CORS 許可オリジン。設定値側は前後空白・末尾スラッシュを正規化した有効な `http(s)` オリジンのみ採用し、リクエストの `Origin` とは厳密一致で比較（`*` やパス付き URL は無視）。 |
+| `RATE_LIMIT_PLAN_DAILY` | 任意 | `2` | `"50"` | 計画生成の 1 日上限（正の整数文字列）。未設定・空文字・0 以下・非整数時は本番既定の `2` へ安全にフォールバック。 |
+| `RATE_LIMIT_CHAT_DAILY` | 任意 | `20` | `"200"` | 常駐チャットの 1 日上限（正の整数文字列）。未設定・空文字・0 以下・非整数時は本番既定の `20` へ安全にフォールバック。 |
+| `RATE_LIMIT_ALLOWLIST_CLIENT_IDS` | 任意 | なし | 未設定（必要時に指定） | カンマ区切りの免除 `clientId` 一覧。一致するクライアントは D1 カウンタを消費せず `allowed: true`（`used: 0` / `remaining: limit`）を返し、通常のレートリミットレスポンス形を維持する。 |
+
 ### 常駐チャットの接続認可 (chat access token)
 常駐チャットは Durable Object の WebSocket (`/agents/travel-chat-agent/{planId}`) で動くため、Cookie ミドルウェアを経由しません。そこで **planId 限定・短期 (2時間) の署名付きトークン** を発行し、接続時に Worker 側で検証します。
 

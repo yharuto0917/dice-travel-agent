@@ -98,8 +98,9 @@ plansRoute.post("/", zValidator("json", CreatePlanRequestSchema), async (c) => {
   );
   if (!turnstile.success) return turnstileFailed(c, turnstile.errorCodes);
 
-  // 二段防御の後段（#17）: 計画生成は Cookie 単位で 2回/日。原子的にカウントし、超過は 429 で拒否する。
-  const limit = await consumeRateLimit(db, clientId, "plan");
+  // 二段防御の後段（#17 / #106）: 計画生成は Cookie 単位で既定 2回/日（RATE_LIMIT_PLAN_DAILY で上書き可）。
+  // 原子的にカウントし、超過は 429 で拒否する。
+  const limit = await consumeRateLimit(db, clientId, "plan", new Date(), c.env);
   if (!limit.allowed) return rateLimited(c, limit);
 
   const planId = crypto.randomUUID();

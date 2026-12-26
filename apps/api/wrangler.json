@@ -58,7 +58,9 @@
         "AI_GATEWAY_ACCOUNT_ID": "86f364979b0a3494e007b930762245cb",
         "AI_GATEWAY_NAME": "dice-travel-agent-stg",
         "WEB_ORIGIN": "https://dice-travel-agent-stg.yharuto.dev",
-        "ASSET_BASE_URL": "https://dice-travel-agent-stg.api.yharuto.dev"
+        "ASSET_BASE_URL": "https://dice-travel-agent-stg.api.yharuto.dev",
+        "RATE_LIMIT_PLAN_DAILY": "50",
+        "RATE_LIMIT_CHAT_DAILY": "200"
       },
       "ai": {
         "binding": "AI"

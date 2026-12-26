@@ -57,8 +57,8 @@ app.get("/rate-limits", async (c) => {
   const id = c.get("clientId");
   const now = new Date();
   const [plan, chat] = await Promise.all([
-    peekRateLimit(db, id, "plan", now),
-    peekRateLimit(db, id, "chat", now),
+    peekRateLimit(db, id, "plan", now, c.env),
+    peekRateLimit(db, id, "chat", now, c.env),
   ]);
   return c.json({ plan, chat } satisfies RateLimitsResponse);
 });

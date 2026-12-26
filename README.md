@@ -92,7 +92,7 @@ TabiDice は、Cloudflare のエッジコンピューティング環境（Cloudf
 CI/CD デプロイ時の秘匿情報（Secrets）および公開設定（Vars）は、GitHub Environments の `staging` と `production` に分離して管理します。
 
 * **デプロイブランチ保護（Custom branch policies）**:
-  * `staging`: `dev` ブランチのみデプロイ許可
+  * `staging`: `staging` ブランチのみデプロイ許可（通常の開発統合は `dev` ブランチで行い、stg へデプロイしたいタイミングで `staging` ブランチへマージします。`dev` ブランチは stg デプロイ対象外です）
   * `production`: `main` ブランチのみデプロイ許可
 * **解決優先順位**: GitHub Actions では Environment レベルの値が Repository レベルより優先されます。アカウント共通の `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 等は Repository Secrets から継承されます。
 * **本番マージ前の必須作業**: 現行本番デプロイ互換のため既存の Repository Secrets（7個）は保持していますが、外部 API キー（7個）は `.dev.vars` から自動投入していません。**`main` マージ前に本番用の外部 API キーを `production` Environment へ手動登録してください**（未設定の必須 Secret があると `.github/workflows/deploy.yml` の `Sync runtime secrets` で fail-fast します）。
@@ -140,7 +140,7 @@ gh api -X POST repos/yharuto0917/dice-travel-agent/environments/production/deplo
 gh api -X PUT repos/yharuto0917/dice-travel-agent/environments/staging \
   --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
 gh api -X POST repos/yharuto0917/dice-travel-agent/environments/staging/deployment-branch-policies \
-  -f name=dev -f type=branch
+  -f name=staging -f type=branch
 
 # 2. 署名鍵は環境ごとに独立したランダム値を生成して登録（staging / production で使い回さない）
 openssl rand -hex 32 | tr -d '\n' | gh secret set COOKIE_SECRET --env staging

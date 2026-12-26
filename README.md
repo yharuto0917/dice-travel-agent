@@ -47,7 +47,7 @@ TabiDice は、Cloudflare のエッジコンピューティング環境（Cloudf
 ## 🛠️ 技術スタック
 
 ### フロントエンド
-* **フレームワーク**: Next.js 16.x (App Router, OpenNext により Cloudflare Pages にデプロイ)
+* **フレームワーク**: Next.js 16.x (App Router, OpenNext により Cloudflare Workers にデプロイ)
 * **言語**: TypeScript, React 19
 * **スタイリング**: Tailwind CSS v4, Vanilla CSS
 * **状態管理**: Zustand, TanStack Query
@@ -103,6 +103,60 @@ pnpm --filter @repo/api db:migrate       # 本番 D1 へ適用
 
 ---
 
+## 🌐 環境構成（local / stg / prod）
+
+TabiDice は **local**・**stg（検証環境）**・**prod（本番環境）** の 3 環境で構成されています。実環境での動作確認・疎通テスト・Eval 検証は本番環境を使わず、必ず **stg 環境**で行います。
+
+```mermaid
+flowchart LR
+  subgraph Local["local (ローカル開発)"]
+    L_DEV["pnpm dev"] --> L_WEB["Next.js (localhost:3000)"]
+    L_WEB --> L_API["Hono / Wrangler (localhost:8787)"]
+    L_API --> L_RES["ローカル D1 / KV / R2 / DO"]
+  end
+
+  subgraph Staging["stg (検証環境)"]
+    S_TRG["dev push"] --> S_ENV["GitHub Env: staging"]
+    S_ENV --> S_PIPE["D1 Migration → API → Web → Health Check"]
+    S_PIPE --> S_WEB["Web: dice-travel-agent-web-stg"]
+    S_WEB -->|"Service Binding / HTTPS"| S_API["API: dice-travel-agent-api-stg"]
+    S_API --> S_D1["D1: dice-travel-agent-db-stg"]
+    S_API --> S_KV["KV: dice-travel-agent-kv-stg"]
+    S_API --> S_R2["R2: dice-travel-agent-assets-stg"]
+    S_API --> S_AIG["AI Gateway: dice-travel-agent-stg"]
+    S_API --> S_DO["DO: TravelPlanningAgent / TravelChatAgent"]
+  end
+
+  subgraph Production["prod (本番環境)"]
+    P_TRG["main push"] --> P_ENV["GitHub Env: production"]
+    P_ENV --> P_PIPE["D1 Migration → API → Web"]
+    P_PIPE --> P_WEB["Web: dice-travel-agent-web"]
+    P_WEB -->|"Service Binding / HTTPS"| P_API["API: dice-travel-agent-api"]
+    P_API --> P_D1["D1: dice-travel-agent-db"]
+    P_API --> P_KV["KV: dice-travel-agent-kv"]
+    P_API --> P_R2["R2: dice-travel-agent-assets"]
+    P_API --> P_AIG["AI Gateway: dice-travel-agent"]
+    P_API --> P_DO["DO: TravelPlanningAgent / TravelChatAgent"]
+  end
+```
+
+| 項目 | local | stg（検証環境） | prod（本番環境） |
+| --- | --- | --- | --- |
+| **トリガー / ブランチ** | ローカル実行 (`pnpm dev`) | `dev` push（自動デプロイ） | `main` push（自動デプロイ） |
+| **GitHub Environment** | — | `staging` | `production` |
+| **デプロイフロー** | ローカル同時起動 | stg D1 マイグレーション自動適用 → API stg → Web stg → ヘルスチェック | prod D1 マイグレーション → API prod → Web prod |
+| **Web URL** | `http://localhost:3000` | `https://dice-travel-agent-stg.yharuto.dev` | `https://dice-travel-agent.yharuto.dev` |
+| **Web Worker** | Next.js dev | `dice-travel-agent-web-stg` | `dice-travel-agent-web` |
+| **API URL** | `http://localhost:8787` | `https://dice-travel-agent-stg.api.yharuto.dev` | `https://dice-travel-agent.api.yharuto.dev` |
+| **API Worker** | Wrangler dev | `dice-travel-agent-api-stg` | `dice-travel-agent-api` |
+| **D1 データベース** | ローカルエミュレーション | `dice-travel-agent-db-stg` | `dice-travel-agent-db` |
+| **KV Namespace** | ローカルエミュレーション | `dice-travel-agent-kv-stg` | `dice-travel-agent-kv` |
+| **R2 バケット** | ローカルエミュレーション | `dice-travel-agent-assets-stg` | `dice-travel-agent-assets` |
+| **AI Gateway** | 任意（ローカル設定） | `dice-travel-agent-stg` | `dice-travel-agent` |
+| **Durable Objects** | `TravelPlanningAgent`, `TravelChatAgent`（ローカル） | `TravelPlanningAgent`, `TravelChatAgent` | `TravelPlanningAgent`, `TravelChatAgent` |
+
+---
+
 ## 📂 プロジェクト構成
 
 ```text
@@ -128,6 +182,8 @@ pnpm --filter @repo/api db:migrate       # 本番 D1 へ適用
 * `pnpm lint`: Biome による静的コード解析
 * `pnpm test`: Vitest による単体・統合テストの実行
 * `pnpm typegen`: Cloudflare Bindings の型定義生成
+* `pnpm db:migrate:stg`: stg D1（`dice-travel-agent-db-stg`）へのマイグレーション適用
+* `pnpm deploy:stg`: stg 環境へのデプロイ（API Worker → Web Worker の順でデプロイ）
 * `pnpm deploy`: 本番環境へのデプロイ
 
 

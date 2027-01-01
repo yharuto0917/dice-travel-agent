@@ -1,10 +1,11 @@
 name: CI
 
+# dev（開発統合）・staging（stg）・main（本番）各ブランチへの PR / push 時に品質チェックを実行する。
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, staging, main]
   push:
-    branches: [dev, main]
+    branches: [dev, staging, main]
 
 # 同一ブランチで新しい実行が始まったら、古い実行はキャンセルする
 concurrency:
@@ -44,3 +45,17 @@ jobs:
 
       - name: Run quality checks (pnpm check)
         run: pnpm check
+
+      # apps/api/wrangler.json に env.staging が定義されている場合、staging 設定のバンドル・構成も検証する。
+      # pnpm check 内の build はデフォルト環境（本番設定）のみ検証するため、stg 設定不備を PR 時点で検知する。
+      - name: Validate API staging Wrangler config (dry-run)
+        run: |
+          set -euo pipefail
+          has_staging="$(jq -r 'if (.env.staging // null) != null then "true" else "false" end' apps/api/wrangler.json)"
+          if [ "$has_staging" = "true" ]; then
+            tmp_out="$(mktemp -d)"
+            trap 'rm -rf "$tmp_out"' EXIT
+            pnpm --filter @repo/api exec wrangler deploy --env staging --dry-run --outdir "$tmp_out"
+          else
+            echo "apps/api/wrangler.json に env.staging が未定義のためスキップします。"
+          fi

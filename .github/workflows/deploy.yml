@@ -1,23 +1,30 @@
 name: Deploy
 
-# main マージ（push）時に Cloudflare Workers へ自動デプロイする。
-# service binding（web → API）の依存関係により、api を先・web を後にデプロイする。
+# staging マージ（push）時は stg 環境へ、main マージ（push）時は本番環境へ自動デプロイする。
+# dev ブランチは通常の開発統合用であり、stg デプロイの対象外とする。
+# service binding（web → API）の依存関係により、各環境とも API を先・Web を後にデプロイする。
 on:
   push:
-    branches: [main]
+    branches: [staging, main]
 
-# 多重デプロイを直列化する。進行中のデプロイは中断せず後続をキューする。
+# 環境（ブランチ）ごとに多重デプロイを直列化する（staging と main は互いにブロックしない）。
+# 進行中のデプロイは中断せず後続をキューする。
 concurrency:
-  group: cd-deploy-main
+  group: cd-deploy-${{ github.ref_name }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  deploy-api:
-    name: Deploy API Worker
+  # ============================================================================
+  # Production (main push → environment: production)
+  # ============================================================================
+  deploy-api-prod:
+    name: Deploy API Worker (production)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -40,7 +47,8 @@ jobs:
 
       # ランタイム Secrets（認証・署名鍵および外部 API キー）を GitHub Secrets から同期する。
       # 値をログへ出さないよう env 経由で受け取り、jq で JSON 生成 → bulk → 即削除する。
-      - name: Sync runtime secrets
+      # ※ キー一覧を変更する場合は deploy-api-stg 側も合わせて更新すること。
+      - name: Sync runtime secrets (production)
         working-directory: apps/api
         env:
           # 必須: ランタイム基盤（LLM / AI Gateway / Turnstile / Cookie・トークン署名）
@@ -83,7 +91,7 @@ jobs:
           missing=0
           for name in "${REQUIRED_SECRETS[@]}"; do
             if [ -z "${!name:-}" ]; then
-              echo "::error::GitHub Secret ${name} が未設定です。対象 Environment（または Repository）に設定してから再実行してください。"
+              echo "::error::GitHub Secret ${name} が未設定です。production Environment（または Repository）に設定してから再実行してください。"
               missing=1
             fi
           done
@@ -111,16 +119,18 @@ jobs:
           pnpm exec wrangler secret bulk secrets.json
 
       # D1 本番マイグレーション適用（drizzle-kit push 禁止・適用済み追跡で冪等）
-      - name: Apply D1 migrations
+      - name: Apply D1 migrations (production)
         run: pnpm --filter @repo/api db:migrate
 
-      - name: Deploy API
+      - name: Deploy API (production)
         run: pnpm --filter @repo/api deploy
 
-  deploy-web:
-    name: Deploy Web Worker
-    needs: deploy-api
+  deploy-web-prod:
+    name: Deploy Web Worker (production)
+    needs: deploy-api-prod
+    if: success() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -144,5 +154,220 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Deploy Web
+      - name: Deploy Web (production)
         run: pnpm --filter @repo/web deploy
+
+  # ============================================================================
+  # Staging (staging push → environment: staging)
+  # ============================================================================
+  deploy-api-stg:
+    name: Deploy API Worker (staging)
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # stg 用のランタイム Secrets を staging Environment から同期する。
+      # 重要: 必ず --env staging を明示すること（省略すると本番 Worker のシークレットを上書きする）。
+      - name: Sync runtime secrets (staging)
+        working-directory: apps/api
+        env:
+          # 必須: ランタイム基盤（LLM / AI Gateway / Turnstile / Cookie・トークン署名）
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+          COOKIE_SECRET: ${{ secrets.COOKIE_SECRET }}
+          CHAT_ACCESS_SECRET: ${{ secrets.CHAT_ACCESS_SECRET }}
+          # 必須: 外部 API キー
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          HOTTOPEPPER_KEY: ${{ secrets.HOTTOPEPPER_KEY }}
+          RAKUTEN_APP_ID: ${{ secrets.RAKUTEN_APP_ID }}
+          RAKUTEN_ACCESS_KEY: ${{ secrets.RAKUTEN_ACCESS_KEY }}
+          FOURSQUARE_KEY: ${{ secrets.FOURSQUARE_KEY }}
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          UNSPLASH_SECRET_KEY: ${{ secrets.UNSPLASH_SECRET_KEY }}
+          # 任意: Unsplash 失敗時のフォールバック画像検索（設定時のみ同期）
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f secrets.json' EXIT
+
+          # env.staging 未定義のまま実行すると Wrangler が想定外名の draft Worker を作成するため事前検証する。
+          if [ "$(jq -r 'if (.env.staging // null) != null then "true" else "false" end' wrangler.json)" != "true" ]; then
+            echo "::error::apps/api/wrangler.json に env.staging が定義されていません（#103 のマージが必要です）。"
+            exit 1
+          fi
+
+          REQUIRED_SECRETS=(
+            GEMINI_API_KEY
+            AI_GATEWAY_TOKEN
+            TURNSTILE_SECRET_KEY
+            COOKIE_SECRET
+            CHAT_ACCESS_SECRET
+            GOOGLE_MAPS_API_KEY
+            HOTTOPEPPER_KEY
+            RAKUTEN_APP_ID
+            RAKUTEN_ACCESS_KEY
+            FOURSQUARE_KEY
+            UNSPLASH_ACCESS_KEY
+            UNSPLASH_SECRET_KEY
+          )
+
+          missing=0
+          for name in "${REQUIRED_SECRETS[@]}"; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::GitHub Secret ${name} が未設定です。staging Environment（または Repository）に設定してから再実行してください。"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+          umask 077
+          jq -n \
+            '{
+              GEMINI_API_KEY: env.GEMINI_API_KEY,
+              AI_GATEWAY_TOKEN: env.AI_GATEWAY_TOKEN,
+              TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
+              COOKIE_SECRET: env.COOKIE_SECRET,
+              CHAT_ACCESS_SECRET: env.CHAT_ACCESS_SECRET,
+              GOOGLE_MAPS_API_KEY: env.GOOGLE_MAPS_API_KEY,
+              HOTTOPEPPER_KEY: env.HOTTOPEPPER_KEY,
+              RAKUTEN_APP_ID: env.RAKUTEN_APP_ID,
+              RAKUTEN_ACCESS_KEY: env.RAKUTEN_ACCESS_KEY,
+              FOURSQUARE_KEY: env.FOURSQUARE_KEY,
+              UNSPLASH_ACCESS_KEY: env.UNSPLASH_ACCESS_KEY,
+              UNSPLASH_SECRET_KEY: env.UNSPLASH_SECRET_KEY
+            }
+            + (if (env.PEXELS_API_KEY // "") != "" then {PEXELS_API_KEY: env.PEXELS_API_KEY} else {} end)' > secrets.json
+          pnpm exec wrangler secret bulk secrets.json --env staging
+
+      # D1 stg マイグレーション自動適用（drizzle-kit push 禁止・適用済み追跡で冪等）
+      - name: Apply D1 migrations (staging)
+        run: pnpm --filter @repo/api db:migrate:stg
+
+      - name: Deploy API (staging)
+        run: pnpm --filter @repo/api deploy:stg
+
+  deploy-web-stg:
+    name: Deploy Web Worker (staging)
+    needs: deploy-api-stg
+    if: success() && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # NEXT_PUBLIC_* は公開値。OpenNext ビルド前に注入する必要がある。
+      NEXT_PUBLIC_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE_URL }}
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Deploy Web (staging)
+        run: pnpm --filter @repo/web deploy:stg
+
+      # デプロイ直後のエッジ伝播を考慮し、リトライ付きで stg API / Web の疎通を検証する。
+      - name: Health check (staging API & Web)
+        run: |
+          set -euo pipefail
+          body_file="$(mktemp)"
+          trap 'rm -f "$body_file"' EXIT
+
+          API_BASE_URL="${NEXT_PUBLIC_API_BASE_URL:-https://dice-travel-agent-stg.api.yharuto.dev}"
+          API_BASE_URL="${API_BASE_URL%/}"
+          API_HEALTH_URL="${API_BASE_URL}/health"
+          WEB_HEALTH_URL="https://dice-travel-agent-stg.yharuto.dev/"
+
+          max_attempts=12
+          retry_interval=5
+
+          check_api() {
+            local status="000"
+            local attempt
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              : > "$body_file"
+              if ! status=$(curl -sS --connect-timeout 10 --max-time 15 -o "$body_file" -w "%{http_code}" "$API_HEALTH_URL"); then
+                status="000"
+              fi
+              if [ "$status" = "200" ] && jq -e '.ok == true' "$body_file" >/dev/null 2>&1; then
+                echo "API health check passed (${API_HEALTH_URL}, HTTP ${status}, attempt ${attempt}/${max_attempts})"
+                return 0
+              fi
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                echo "API health check attempt ${attempt}/${max_attempts} failed (HTTP ${status}); retrying in ${retry_interval}s..." >&2
+                sleep "$retry_interval"
+              else
+                echo "API health check attempt ${attempt}/${max_attempts} failed (HTTP ${status})." >&2
+              fi
+            done
+            local body_preview
+            body_preview="$(head -c 200 "$body_file" | tr '\r\n' '  ')"
+            echo "::error::stg API ヘルスチェックに失敗しました (${API_HEALTH_URL}, last HTTP ${status}, body: ${body_preview})"
+            return 1
+          }
+
+          check_web() {
+            local status="000"
+            local attempt
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              : > "$body_file"
+              if ! status=$(curl -sS --connect-timeout 10 --max-time 15 -o "$body_file" -w "%{http_code}" "$WEB_HEALTH_URL"); then
+                status="000"
+              fi
+              if [ "$status" = "200" ]; then
+                echo "Web health check passed (${WEB_HEALTH_URL}, HTTP ${status}, attempt ${attempt}/${max_attempts})"
+                return 0
+              fi
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                echo "Web health check attempt ${attempt}/${max_attempts} failed (HTTP ${status}); retrying in ${retry_interval}s..." >&2
+                sleep "$retry_interval"
+              else
+                echo "Web health check attempt ${attempt}/${max_attempts} failed (HTTP ${status})." >&2
+              fi
+            done
+            echo "::error::stg Web ヘルスチェックに失敗しました (${WEB_HEALTH_URL}, last HTTP ${status})"
+            return 1
+          }
+
+          failed=0
+          if ! check_api; then
+            failed=1
+          fi
+          if ! check_web; then
+            failed=1
+          fi
+          exit "$failed"

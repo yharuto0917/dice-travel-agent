@@ -4,6 +4,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -116,8 +117,37 @@ export const images = sqliteTable(
   (t) => [index("images_plan_id_idx").on(t.planId)],
 );
 
+/**
+ * LLM 呼び出しのトークン・コスト・レイテンシ記録（#109）。
+ * `PiHarness` の `onRunEnd` フックから `ctx.waitUntil` で非同期に書き込む。
+ * 保持期間（既定 90 日, `LLM_CALLS_RETENTION_DAYS`）を超えた行は定期削除対象。
+ */
+export const llmCalls = sqliteTable(
+  "llm_calls",
+  {
+    id: text("id").primaryKey(),
+    planId: text("plan_id").notNull(),
+    sessionRole: text("session_role").notNull(),
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    reasoningTokens: integer("reasoning_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    estimatedCostUsd: real("estimated_cost_usd").notNull().default(0),
+    latencyMs: integer("latency_ms").notNull().default(0),
+    stopReason: text("stop_reason").notNull(),
+    createdAt: timestamp("created_at"),
+  },
+  (t) => [
+    index("llm_calls_plan_id_idx").on(t.planId),
+    index("llm_calls_created_at_idx").on(t.createdAt),
+    index("llm_calls_plan_role_created_idx").on(t.planId, t.sessionRole, t.createdAt),
+  ],
+);
+
 export type PlanRow = typeof plans.$inferSelect;
 export type PlanVersionRow = typeof planVersions.$inferSelect;
 export type RateLimitRow = typeof rateLimits.$inferSelect;
 export type ChatMessageRow = typeof chatMessages.$inferSelect;
 export type ImageRow = typeof images.$inferSelect;
+export type LlmCallRow = typeof llmCalls.$inferSelect;

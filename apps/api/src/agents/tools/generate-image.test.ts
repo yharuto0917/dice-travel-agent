@@ -1,14 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bindings } from "../../env";
-import { deleteGeneratedImageKeys, generateItemImage } from "./generate-image";
+import {
+  buildDeterministicImagePrompt,
+  deleteGeneratedImageKeys,
+  generateItemImage,
+  IMAGE_MODEL_ID,
+} from "./generate-image";
 
-vi.mock("ai", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("ai")>();
-  return {
-    ...actual,
-    generateText: vi.fn(),
-    generateImage: vi.fn(),
-  };
+const mockGenerateContent = vi.fn();
+
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: vi.fn(function (this: { models: { generateContent: typeof mockGenerateContent } }) {
+    this.models = { generateContent: mockGenerateContent };
+  }),
+}));
+
+describe("buildDeterministicImagePrompt", () => {
+  it("LLM 呼び出しなしで主題を埋め込んだアイソメトリック英語プロンプトを生成する", () => {
+    const prompt = buildDeterministicImagePrompt("  富士山と河口湖  ");
+    expect(prompt).toContain("富士山と河口湖");
+    expect(prompt).toContain("45° top-down isometric miniature 3D cartoon scene");
+    expect(prompt).toContain("No sky, no clouds");
+  });
 });
 
 describe("deleteGeneratedImageKeys", () => {
@@ -34,6 +47,9 @@ describe("generateItemImage", () => {
 
   const dummyEnv = {
     GEMINI_API_KEY: "dummy-key",
+    AI_GATEWAY_ACCOUNT_ID: "acc-1",
+    AI_GATEWAY_NAME: "dice-travel-agent-stg",
+    AI_GATEWAY_TOKEN: "aig-token",
     BUCKET: {
       put: vi.fn(async () => {}),
       delete: vi.fn(async () => {}),
@@ -45,52 +61,61 @@ describe("generateItemImage", () => {
     const envWithoutKey = { ...dummyEnv, GEMINI_API_KEY: undefined } as unknown as Bindings;
     const res = await generateItemImage(envWithoutKey, "清水寺");
     expect(res).toBeNull();
+    expect(mockGenerateContent).not.toHaveBeenCalled();
   });
 
-  it("プロンプト拡張が失敗しても決定的なフォールバックプロンプトで画像生成を行う", async () => {
-    const { generateText, generateImage } = await import("ai");
-    vi.mocked(generateText).mockRejectedValueOnce(new Error("API Error"));
-    vi.mocked(generateImage).mockResolvedValueOnce({
-      image: { uint8Array: new Uint8Array([1, 2, 3]) },
-    } as never);
+  it("決定テンプレート + @google/genai 直接呼び出しで画像を生成し R2 へ保存する", async () => {
+    mockGenerateContent.mockResolvedValueOnce({
+      candidates: [
+        {
+          content: {
+            parts: [{ inlineData: { data: btoa("fake-png-bytes"), mimeType: "image/png" } }],
+          },
+        },
+      ],
+    });
 
     const res = await generateItemImage(dummyEnv, "清水寺");
     expect(res).not.toBeNull();
     expect(res?.prompt).toBe("清水寺");
-    expect(generateImage).toHaveBeenCalledWith(
+    expect(res?.url).toMatch(/^https:\/\/api\.test\/assets\/generated\/.+\.png$/);
+    expect(mockGenerateContent).toHaveBeenCalledOnce();
+    expect(mockGenerateContent).toHaveBeenCalledWith(
       expect.objectContaining({
-        prompt: expect.stringContaining("清水寺"),
+        model: IMAGE_MODEL_ID,
+        contents: expect.stringContaining("清水寺"),
+        config: expect.objectContaining({
+          responseModalities: ["IMAGE"],
+          imageConfig: { aspectRatio: "1:1" },
+        }),
       }),
     );
   });
 
   it("画像が空応答だった場合に1回再試行して成功すれば画像を返す", async () => {
-    const { generateText, generateImage, NoImageGeneratedError } = await import("ai");
-    vi.mocked(generateText).mockResolvedValueOnce({ text: "Generated prompt" } as never);
-    vi.mocked(generateImage)
-      .mockRejectedValueOnce(new NoImageGeneratedError({ responses: [] }))
+    mockGenerateContent
+      .mockResolvedValueOnce({ candidates: [{ content: { parts: [{ text: "no image" }] } }] })
       .mockResolvedValueOnce({
-        image: { uint8Array: new Uint8Array([4, 5, 6]) },
-      } as never);
+        candidates: [
+          {
+            content: {
+              parts: [{ inlineData: { data: btoa("retry-png"), mimeType: "image/png" } }],
+            },
+          },
+        ],
+      });
 
     const res = await generateItemImage(dummyEnv, "金閣寺");
     expect(res).not.toBeNull();
-    expect(generateImage).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(generateImage).mock.calls[0]?.[0].providerOptions?.google).toEqual({
-      googleSearch: { searchTypes: { imageSearch: {}, webSearch: {} } },
-      aspectRatio: "1:1",
-    });
-    expect(vi.mocked(generateImage).mock.calls[1]?.[0].providerOptions?.google).toEqual({
-      aspectRatio: "1:1",
-    });
+    expect(mockGenerateContent).toHaveBeenCalledTimes(2);
   });
 
   it("画像生成が例外を送出した場合も throw せず null を返す", async () => {
-    const { generateText, generateImage } = await import("ai");
-    vi.mocked(generateText).mockResolvedValueOnce({ text: "Generated prompt" } as never);
-    vi.mocked(generateImage).mockRejectedValueOnce(new Error("Network Failure"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockGenerateContent.mockRejectedValueOnce(new Error("Network Failure"));
 
     const res = await generateItemImage(dummyEnv, "嵐山");
     expect(res).toBeNull();
+    errSpy.mockRestore();
   });
 });

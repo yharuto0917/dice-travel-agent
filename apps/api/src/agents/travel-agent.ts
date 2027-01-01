@@ -10,6 +10,7 @@ import {
 import { createBudgetGuardExtension } from "./pi/budget-guard";
 import { createTravelPiHarness, ensureRoleSession } from "./pi/harness";
 import type { PiSessionRole } from "./pi/models";
+import { createOutputContractExtension } from "./pi/output-contract";
 import { createDomainToolsExtension } from "./pi/tools";
 import {
   AGENT_ACCESS_CLOSE_CODE,
@@ -68,6 +69,9 @@ export class TravelAgent extends AIChatAgent<Bindings, TravelAgentState> {
         createDomainToolsExtension({
           getEnv: () => this.env,
           getDayKey: () => this.activeDayKey,
+        }),
+        createOutputContractExtension({
+          getSessionRole: () => this.activeRole,
         }),
       ],
     });

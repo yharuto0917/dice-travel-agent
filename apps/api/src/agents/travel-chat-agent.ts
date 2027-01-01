@@ -259,9 +259,15 @@ export class TravelChatAgent extends AIChatAgent<Bindings, TravelChatState> {
     }
     const content = parsed.data.content;
 
-    // レートリミット（#17: チャット 20回/日）。WebSocket 経由で Cookie ミドルウェアを
-    // 通らないため、計画の所有者 clientId を D1 の行から引いてカウントする。
-    const limit = await consumeRateLimit(getDb(this.env), row.clientId, "chat");
+    // レートリミット（#17 / #106: チャット既定 20回/日、RATE_LIMIT_CHAT_DAILY で上書き可）。
+    // WebSocket 経由で Cookie ミドルウェアを通らないため、計画の所有者 clientId を D1 の行から引いてカウントする。
+    const limit = await consumeRateLimit(
+      getDb(this.env),
+      row.clientId,
+      "chat",
+      new Date(),
+      this.env,
+    );
 
     if (userMessage) {
       await this.archiveMessage(userMessage.id, "user", content);

@@ -45,6 +45,29 @@ describe("verifyTurnstile", () => {
     expect(r.bypassed).toBe(false);
   });
 
+  it("stg 相当の環境設定でも TURNSTILE_SECRET_KEY ありならバイパスせず siteverify へ検証を送る", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    const stgEnv = {
+      WEB_ORIGIN: "https://dice-travel-agent-stg.yharuto.dev",
+      TURNSTILE_SECRET_KEY: "stg-dummy-secret",
+    } as Bindings;
+
+    const r = await verifyTurnstile(stgEnv, "stg-token", "203.0.113.10");
+
+    expect(r).toEqual({ success: true, bypassed: false, errorCodes: [] });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeInstanceOf(FormData);
+    const body = init?.body as FormData;
+    expect(body.get("secret")).toBe("stg-dummy-secret");
+    expect(body.get("response")).toBe("stg-token");
+    expect(body.get("remoteip")).toBe("203.0.113.10");
+  });
+
   it("siteverify が失敗を返せば error-codes 付きで失敗する", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ success: false, "error-codes": ["timeout-or-duplicate"] }), {

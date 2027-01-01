@@ -33,6 +33,21 @@ export type Bindings = {
    */
   HARNESS_ENV?: string;
   /**
+   * 計画生成セッションの累積トークン予算上限（正の整数文字列・任意, #109）。
+   * 未設定時は既定値（120,000 トークン）を使用する。
+   */
+  LLM_BUDGET_PLAN_TOKENS?: string;
+  /**
+   * チャットセッションの累積トークン予算上限（正の整数文字列・任意, #109）。
+   * 未設定時は既定値（40,000 トークン）を使用する。
+   */
+  LLM_BUDGET_CHAT_TOKENS?: string;
+  /**
+   * D1 `llm_calls` テーブルの保持日数（正の整数文字列・任意, #109）。
+   * 未設定時は既定値（90日）を使用する。
+   */
+  LLM_CALLS_RETENTION_DAYS?: string;
+  /**
    * AI Gateway 認証トークン（Cloudflare API トークン, secret 管理）。
    * 認証必須 Gateway を通すため `cf-aig-authorization: Bearer <token>` として併送する（#14）。
    */

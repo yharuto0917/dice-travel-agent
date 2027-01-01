@@ -7,6 +7,7 @@ import {
   CHAT_ACCESS_EXPIRES_HEADER,
   isChatAccessExpired,
 } from "../lib/chat-access-token";
+import { createBudgetGuardExtension } from "./pi/budget-guard";
 import { createTravelPiHarness, ensureRoleSession } from "./pi/harness";
 import type { PiSessionRole } from "./pi/models";
 import {
@@ -16,6 +17,7 @@ import {
   type TravelAgentState,
   TravelAgentStateSchema,
 } from "./pi/travel-agent-state";
+import { createUsageTrackingExtension } from "./pi/usage-tracking";
 
 export {
   AGENT_ACCESS_CLOSE_CODE,
@@ -48,6 +50,18 @@ export class TravelAgent extends AIChatAgent<Bindings, TravelAgentState> {
       getEnv: () => this.env,
       getPlanId: () => this.name,
       getSessionRole: () => this.activeRole,
+      extensions: [
+        createUsageTrackingExtension({
+          getEnv: () => this.env,
+          getPlanId: () => this.name,
+          getSessionRole: () => this.activeRole,
+          waitUntil: (promise) => this.ctx.waitUntil(promise),
+        }),
+        createBudgetGuardExtension({
+          getEnv: () => this.env,
+          getSessionRole: () => this.activeRole,
+        }),
+      ],
     });
     this.lifecycle.use(this.harness);
   }

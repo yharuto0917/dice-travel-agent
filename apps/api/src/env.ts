@@ -19,9 +19,19 @@ export type Bindings = {
    * `/agents/travel-chat-agent/{planId}` は Hono の認可ゲートを通してからこの binding へ転送する。
    */
   TravelChatAgent: DurableObjectNamespace;
+  /**
+   * 統合 Agent（Durable Object, migration v3, #108）。
+   * `PiHarness` 上で計画生成・チャット双方のセッションを管理する。
+   */
+  TravelAgent: DurableObjectNamespace;
   /** AI Gateway 経由で Gemini を呼ぶためのアカウントID / ゲートウェイ名（#14） */
   AI_GATEWAY_ACCOUNT_ID: string;
   AI_GATEWAY_NAME: string;
+  /**
+   * 実行環境の明示ラベル（`prod` / `stg` / `local` 等・任意, #108）。
+   * 未設定時は `AI_GATEWAY_NAME` から推定する。
+   */
+  HARNESS_ENV?: string;
   /**
    * AI Gateway 認証トークン（Cloudflare API トークン, secret 管理）。
    * 認証必須 Gateway を通すため `cf-aig-authorization: Bearer <token>` として併送する（#14）。

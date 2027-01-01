@@ -1,31 +1,99 @@
-import type {
-  GoogleGenerativeAIImageProviderOptions,
-  GoogleGenerativeAIProviderOptions,
-} from "@ai-sdk/google";
-import { google } from "@ai-sdk/google";
-import { generateImage, generateText, NoImageGeneratedError, stepCountIs } from "ai";
+import { GoogleGenAI } from "@google/genai";
 import type { Bindings } from "../../env";
-import { createImageModel, createLlm, SUPERVISOR_MODEL_ID } from "../llm/provider";
+import { buildAiGatewayGoogleBaseUrl } from "../pi/models";
 import type { GeneratedImage } from "./context";
 
-/** 画像生成モデル（#18）。 */
-const PROMPT_GENERATE_MODEL_ID = SUPERVISOR_MODEL_ID;
-const IMAGE_MODEL_ID = "gemini-3.1-flash-image";
+/** 画像生成モデル（#18 / #127）。 */
+export const IMAGE_MODEL_ID = "gemini-3.1-flash-image";
 
 /** 空応答で再試行するまでの待ち（ms）。即時再投入は同じ結果を引きやすいため間を置く。 */
 const EMPTY_IMAGE_RETRY_DELAY_MS = 400;
 
 /**
- * 主題（アイテム名・場所名など）から1枚の画像を生成して R2 に保存し、配信URLを返す（#18）。
+ * 主題（場所名・体験名など）から、アイソメトリック・ミニチュア風の英語プロンプトを
+ * LLM や Web 検索を一切使わずに決定的に組み立てる（#127）。
  *
- * 旅程アイテムごとに内容一致の画像を作るため、runDay の構造化後パスから**並列に**呼ぶ。
- * かつては LLM が `generateImage` ツールを呼ぶ設計だったが、
- * - ステップ上限と競合して各日2回すら呼べないことがある
- * - 返る URL（ランダム UUID）を LLM が各アイテムへ正確に転記できない
- * - 生成物が「シーン」指定で、貼り付け先アイテムと内容が一致しない
- * という問題があったため、コード側から決定的に生成・添付する方式へ移行した。
+ * 旧実装は画像 1 枚ごとに Supervisor モデル + `high` thinking + `google_search` + 3 ステップを
+ * 消費しており最大のトークン浪費源だったため、決定的テンプレートへ置き換えてトークン消費を 0 にした。
+ */
+export function buildDeterministicImagePrompt(subject: string): string {
+  const sanitized = subject.trim().replace(/\s+/g, " ");
+  return (
+    "Present a clear, 45° top-down isometric miniature 3D cartoon scene built on a perfect square base, " +
+    `featuring [A high-angle bird's-eye view of ${sanitized}, highlighting its signature landmarks, ` +
+    "architecture, local atmosphere, and surrounding scenery neatly arranged within a square-shaped miniature base, " +
+    "illuminated by warm, balanced daylight with gentle cinematic shadows and crisp architectural detail.]. " +
+    "Use soft, refined textures with realistic PBR materials and gentle, lifelike lighting and shadows. " +
+    "Use a clean, minimalistic composition with a muted, solid-colored background. " +
+    "No sky, no clouds, and no external environment beyond the square miniature base. No text or watermarks."
+  );
+}
+
+/** base64 文字列を `Uint8Array` へ変換する（Workers / Node 両対応）。 */
+function decodeBase64(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** `@google/genai` の `GenerateContentResponse` から最初のインライン画像を抽出する。 */
+function extractInlineImage(response: {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        inlineData?: { data?: string; mimeType?: string };
+      }>;
+    };
+  }>;
+}): { bytes: Uint8Array; mimeType: string } | null {
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  for (const part of parts) {
+    const data = part.inlineData?.data;
+    if (data && data.length > 0) {
+      return {
+        bytes: decodeBase64(data),
+        mimeType: part.inlineData?.mimeType || "image/png",
+      };
+    }
+  }
+  return null;
+}
+
+/** AI Gateway パススルー設定済みの `@google/genai` クライアントを生成する。 */
+export function createImageGenAiClient(
+  env: Pick<
+    Bindings,
+    "GEMINI_API_KEY" | "AI_GATEWAY_ACCOUNT_ID" | "AI_GATEWAY_NAME" | "AI_GATEWAY_TOKEN"
+  >,
+): GoogleGenAI {
+  const headers: Record<string, string> = {};
+  const token = env.AI_GATEWAY_TOKEN?.trim();
+  if (token) {
+    headers["cf-aig-authorization"] = `Bearer ${token}`;
+  }
+
+  const baseUrl =
+    env.AI_GATEWAY_ACCOUNT_ID && env.AI_GATEWAY_NAME ? buildAiGatewayGoogleBaseUrl(env) : undefined;
+
+  return new GoogleGenAI({
+    apiKey: env.GEMINI_API_KEY ?? "",
+    httpOptions: {
+      fetch: globalThis.fetch,
+      ...(baseUrl ? { baseUrl, apiVersion: "" } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    },
+  });
+}
+
+/**
+ * 主題（アイテム名・場所名など）から1枚の画像を生成して R2 に保存し、配信URLを返す（#18 / #127）。
  *
- * 認証鍵（GEMINI_API_KEY）未設定時や生成失敗時は null を返し、呼び出し側は画像なしで続行する。
+ * - プロンプト拡張の LLM / Google Search 呼び出しを廃止し、{@link buildDeterministicImagePrompt} を使用
+ * - 画像生成は `pi-ai` と共通の `@google/genai` を直接呼び出し（AI Gateway パススルー経由）
+ * - 認証鍵（GEMINI_API_KEY）未設定時や生成失敗時は null を返し、呼び出し側は画像なしで続行する
  */
 export async function generateItemImage(
   env: Bindings,
@@ -35,102 +103,44 @@ export async function generateItemImage(
   if (!env.GEMINI_API_KEY) return null;
   abortSignal?.throwIfAborted();
 
-  // 主題（場所名など）を、写真向けの詳細な英語プロンプトへ拡張する。
-  // 拡張自体が失敗・空応答だった場合は例外を投げず、決定的なフォールバックプロンプトで続行する。
-  let imagePrompt = "";
-  try {
-    const { text } = await generateText({
-      model: createLlm(env, PROMPT_GENERATE_MODEL_ID),
-      abortSignal,
-      system:
-        "あなたは画像生成プロンプトの専門家です。旅行先の場所・風景から、写実的で高品質な1枚の写真を生成するための詳細な英語プロンプトのみを出力してください。",
-      prompt: `ユーザーから${subject}に関する画像を生成する指示です。\n
-              以下の【テンプレート】と【生成ルール】に従って、高品質な英語の画像生成プロンプトを作成し、出力してください。\n
-              【テンプレート】\n
-              Present a clear, 45° top-down isometric miniature 3D cartoon scene built on a perfect square base, featuring [
-              （ここに生成した詳細なシーン描写を挿入）\n
-              ]. Use soft, refined textures with realistic PBR materials and gentle, lifelike lighting and shadows. Use a clean, minimalistic composition with a muted, solid-colored background. No sky, no clouds, and no external environment beyond the square miniature base.\n
-              【生成ルール】\n
-              カッコ "[ ]" の中に挿入する「詳細なシーン描写」は、以下の要素を含めて必ず**英語**で作成してください。\n
-              1. **主題と視点**: "A majestic high-angle bird's-eye view of [観光地名]..." で始め、その観光地を象徴するランドマーク、建造物、自然地形などを**四角形のミニチュアベース（square-shaped miniature base）**内にすっきりと収まるように配置して描写してください。\n
-              2. **周囲の情景**: 観光地の周辺環境（例: 豊かな森、美しい海、伝統的な街並み、雄大な山肌など）を、四角いベースの境界線（edges）を活かして立体的に描写してください。\n
-              3. **時間帯とライティング**: その観光地が美しく見える時間帯（夕暮れの暖かな光、夜明けの幻想的な光など）の「光の当たり方」を設定し、光と影のコントラストやシネマティックな照明（Cinematic lighting）を描写してください。\n
-              **※重要：背景は落ち着いた単色とするため、空、雲、太陽、星などの背景要素（sky, clouds, stars など）は絶対に描写しないでください。**\n
-              4. **品質指定**: 描写の末尾に、必ず以下の最高品質を示すカメラ・解像度タグを含めてください。また、Google検索などを駆使し、より現実の情報を取り入れるようにしてください。 "Captured with a wide-angle lens, showcasing extreme detail, sharp focus, 8k resolution, photorealistic architectural/landscape photography.\n
-              5. **出力形式**: 挨拶や解説は一切含めず、完成した英語のプロンプトのみを出力してください。\n
-              【入力と出力の例】\n
-              ユーザー入力: 富士山と河口湖\n
-              出力:\n
-              Present a clear, 45° top-down isometric miniature 3D cartoon scene built on a perfect square base, featuring [A majestic high-angle bird's-eye view of Mount Fuji and Lake Kawaguchi at dawn, beautifully contained within a square-shaped miniature base. The iconic snow-capped peak takes center stage, brilliantly illuminated in a warm, glowing pink and golden light, showcasing its elegant symmetrical slopes. In the bottom foreground, a serene blue lake beautifully reflects the mountain, surrounded by lush green forests and vibrant pink cherry blossoms extending right to the crisp square edges. Cinematic lighting, with a striking contrast between the cool morning ambient shadows and the warm golden hour illumination. Captured with a wide-angle lens, showcasing extreme detail, sharp focus, 8k resolution, photorealistic landscape photography.]. Use soft, refined textures with realistic PBR materials and gentle, lifelike lighting and shadows. Use a clean, minimalistic composition with a muted, solid-colored background. No sky, no clouds, and no external environment beyond the square miniature base.\n`,
-      providerOptions: {
-        google: {
-          thinkingConfig: { thinkingLevel: "high" },
-        } satisfies GoogleGenerativeAIProviderOptions,
+  const imagePrompt = buildDeterministicImagePrompt(subject);
+  const client = createImageGenAiClient(env);
+
+  const requestOnce = async () => {
+    const response = await client.models.generateContent({
+      model: IMAGE_MODEL_ID,
+      contents: imagePrompt,
+      config: {
+        responseModalities: ["IMAGE"],
+        imageConfig: { aspectRatio: "1:1" },
+        ...(abortSignal ? { abortSignal } : {}),
       },
-      tools: {
-        google_search: google.tools.googleSearch({}),
-      },
-      stopWhen: stepCountIs(3),
     });
-    imagePrompt = text.trim();
-  } catch (error) {
-    abortSignal?.throwIfAborted();
-    console.warn(
-      `[generateItemImage] プロンプト拡張に失敗したためフォールバックを使用します (${subject}):`,
-      error,
-    );
-  }
-
-  // プロンプト拡張が空または失敗した場合は決定的なフォールバックプロンプトを使用する
-  if (!imagePrompt) {
-    imagePrompt = `Present a clear, 45° top-down isometric miniature 3D cartoon scene built on a perfect square base, featuring [A majestic high-angle bird's-eye view of ${subject}, showcasing its iconic landmark and beautiful surrounding scenery beautifully contained within a square-shaped miniature base.]. Use soft, refined textures with realistic PBR materials and gentle, lifelike lighting and shadows. Use a clean, minimalistic composition with a muted, solid-colored background. No sky, no clouds, and no external environment beyond the square miniature base.`;
-  }
+    return extractInlineImage(response);
+  };
 
   try {
     abortSignal?.throwIfAborted();
 
-    // withSearch=false のときは googleSearch を外す。検索を許すと画像モデルが
-    // 「検索結果のテキスト」だけを返して画像を返さないことがあり、それが空応答の主因。
-    // 1回目は品質のため検索あり、2回目は確実に画像を得るため検索なしで投げ直す。
-    const doGenerate = async (withSearch: boolean) => {
-      // 条件付きスプレッドで組み立てると、スプレッド由来のキーには余剰プロパティ検査が
-      // 効かず `satisfies` がタイポを見逃す。両分岐ともオブジェクトリテラルのまま書く。
-      const googleOptions = withSearch
-        ? ({
-            googleSearch: { searchTypes: { imageSearch: {}, webSearch: {} } },
-            aspectRatio: "1:1",
-          } satisfies GoogleGenerativeAIImageProviderOptions)
-        : ({ aspectRatio: "1:1" } satisfies GoogleGenerativeAIImageProviderOptions);
-
-      return await generateImage({
-        model: createImageModel(env, IMAGE_MODEL_ID),
-        abortSignal,
-        prompt: imagePrompt,
-        providerOptions: { google: googleOptions },
-      });
-    };
-
-    let result: Awaited<ReturnType<typeof doGenerate>>;
-    try {
-      result = await doGenerate(true);
-    } catch (error) {
-      abortSignal?.throwIfAborted();
-      // AI SDK v6 は画像なしを `image: undefined` では返さず NoImageGeneratedError を投げる。
-      // このケースだけ検索なしで取り直し、通信障害など他の例外は外側の catch に委ねる。
-      if (!NoImageGeneratedError.isInstance(error)) throw error;
+    let extracted = await requestOnce();
+    if (!extracted) {
       console.warn(`[generateItemImage] 画像が空応答だったため再試行します (${subject})`);
       await new Promise((resolve) => setTimeout(resolve, EMPTY_IMAGE_RETRY_DELAY_MS));
       abortSignal?.throwIfAborted();
-      result = await doGenerate(false);
+      extracted = await requestOnce();
     }
+    if (!extracted) return null;
 
-    const image = result.image;
-    const mimeType = "image/png";
-    const ext = "png";
+    const ext =
+      extracted.mimeType === "image/jpeg"
+        ? "jpg"
+        : extracted.mimeType === "image/webp"
+          ? "webp"
+          : "png";
     const key = `generated/${crypto.randomUUID()}.${ext}`;
-    await env.BUCKET.put(key, image.uint8Array, {
+    await env.BUCKET.put(key, extracted.bytes, {
       httpMetadata: {
-        contentType: mimeType,
+        contentType: extracted.mimeType,
         cacheControl: "public, max-age=31536000, immutable",
       },
     });
@@ -139,8 +149,6 @@ export async function generateItemImage(
       abortSignal.throwIfAborted();
     }
 
-    // アセットは API ワーカーの /assets ルートが配信する。フロント（WEB_ORIGIN）ではなく
-    // API 自身の公開オリジン（ASSET_BASE_URL）で URL を組み立てる。未設定時はローカル既定。
     const base = env.ASSET_BASE_URL || "http://localhost:8787";
     return { url: `${base}/assets/${key}`, r2Key: key, prompt: subject };
   } catch (error) {

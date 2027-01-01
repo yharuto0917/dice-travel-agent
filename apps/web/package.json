@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@ai-sdk/react": "^3.0.210",
-    "@cloudflare/ai-chat": "^0.8.6",
+    "@cloudflare/ai-chat": "^0.13.1",
     "@phosphor-icons/react": "^2.1.10",
     "@react-three/cannon": "^6.6.0",
     "@react-three/drei": "^10.7.7",
@@ -21,7 +21,7 @@
     "@repo/api": "workspace:*",
     "@repo/shared": "workspace:*",
     "@tanstack/react-query": "^5.101.0",
-    "agents": "^0.16.2",
+    "agents": "^0.38.1",
     "ai": "^6.0.208",
     "clsx": "^2.1.1",
     "d3-geo": "^3.1.1",

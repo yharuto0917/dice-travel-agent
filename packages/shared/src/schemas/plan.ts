@@ -29,6 +29,8 @@ const PlanItemBaseSchema = z.object({
   image: ImageRefSchema.optional(),
   attribution: AttributionSchema.optional(),
   sourceUrl: z.url().optional(),
+  /** Evidence Store の参照 ID（例: `poi:3f2a`, `rest:8b1c`, `hotel:1d4e`, #119）。 */
+  evidenceId: z.string().optional(),
 });
 
 /** 1. 移動 (Transport) */
@@ -117,6 +119,8 @@ export const PlanItemGenSchema = z.object({
       point: GeoPointSchema.optional(),
     })
     .optional(),
+  /** Evidence Store の参照 ID（例: `poi:3f2a`, `rest:8b1c`, `hotel:1d4e`, #119）。 */
+  evidenceId: z.string().optional(),
   imagePriority: z
     .number()
     .int()

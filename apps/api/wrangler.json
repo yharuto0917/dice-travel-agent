@@ -20,12 +20,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "TravelPlanningAgent", "class_name": "TravelPlanningAgent" },
-      { "name": "TravelChatAgent", "class_name": "TravelChatAgent" }
+      { "name": "TravelChatAgent", "class_name": "TravelChatAgent" },
+      { "name": "TravelAgent", "class_name": "TravelAgent" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["TravelPlanningAgent"] },
-    { "tag": "v2", "new_sqlite_classes": ["TravelChatAgent"] }
+    { "tag": "v2", "new_sqlite_classes": ["TravelChatAgent"] },
+    { "tag": "v3", "new_sqlite_classes": ["TravelAgent"] }
   ],
   "d1_databases": [
     {
@@ -68,7 +70,8 @@
       "durable_objects": {
         "bindings": [
           { "name": "TravelPlanningAgent", "class_name": "TravelPlanningAgent" },
-          { "name": "TravelChatAgent", "class_name": "TravelChatAgent" }
+          { "name": "TravelChatAgent", "class_name": "TravelChatAgent" },
+          { "name": "TravelAgent", "class_name": "TravelAgent" }
         ]
       },
       "d1_databases": [

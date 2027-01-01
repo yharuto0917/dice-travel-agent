@@ -19,11 +19,32 @@ const AGENT_ROUTE_PREFIX = "agents";
 /** `camelCaseToKebabCase("TravelChatAgent")` と一致する namespace。 */
 const CHAT_AGENT_NAMESPACE = "travel-chat-agent";
 
+/** 統合 DO (`TravelAgent`) の namespace。 */
+const TRAVEL_AGENT_NAMESPACE = "travel-agent";
+
+/** 計画生成 DO (`TravelPlanningAgent`) の namespace。 */
+const PLANNING_AGENT_NAMESPACE = "travel-planning-agent";
+
+/** 認可ゲートで保護する Agent namespace。 */
+export type AgentNamespace =
+  | typeof TRAVEL_AGENT_NAMESPACE
+  | typeof CHAT_AGENT_NAMESPACE
+  | typeof PLANNING_AGENT_NAMESPACE;
+
+const PROTECTED_AGENT_NAMESPACES = new Set<string>([
+  TRAVEL_AGENT_NAMESPACE,
+  CHAT_AGENT_NAMESPACE,
+  PLANNING_AGENT_NAMESPACE,
+]);
+
 /** 実際に発行される planId は UUID。Cookie 名・DO 名へ安全に埋め込める文字だけを許可する。 */
 const PLAN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** 検証済みの失効時刻を Agent へだけ渡す内部ヘッダ。外部入力は認可ゲートで上書きする。 */
 export const CHAT_ACCESS_EXPIRES_HEADER = "x-tabidice-chat-access-exp";
+
+/** 検証済みの clientId を Agent へだけ渡す内部ヘッダ。外部入力は認可ゲートで上書きする。 */
+export const AGENT_CLIENT_ID_HEADER = "x-tabidice-agent-client-id";
 
 /** planId ごとに分離した HttpOnly Cookie の接頭辞。 */
 const CHAT_ACCESS_COOKIE_PREFIX = "tabidice_chat_";
@@ -84,9 +105,44 @@ export function isChatAgentPath(pathname: string): boolean {
   return parts[0] === AGENT_ROUTE_PREFIX && parts[1] === CHAT_AGENT_NAMESPACE;
 }
 
-/** Cookie を Chat Agent の当該 planId パスだけへ送る。 */
-export function chatAccessCookiePath(planId: string): string {
-  return `${CHAT_AGENT_PREFIX}${planId}`;
+/**
+ * 認可対象 Agent 宛のパスをセグメント分解で解析する（統一認可ゲート用, #108）。
+ * partyserver と同じ `split("/").filter(Boolean)` を用いて空セグメント迂回を防ぐ。
+ * 対象外パスは null、対象 Agent 宛で planId が不正/欠落している場合は `planId: null` を返す。
+ */
+export function parseAgentRoute(
+  pathname: string,
+): { namespace: AgentNamespace; planId: string | null } | null {
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] !== AGENT_ROUTE_PREFIX) return null;
+  const namespace = parts[1];
+  if (!namespace || !PROTECTED_AGENT_NAMESPACES.has(namespace)) return null;
+  const rawPlanId = parts[2];
+  const planId = rawPlanId && PLAN_ID_PATTERN.test(rawPlanId) ? rawPlanId : null;
+  return { namespace: namespace as AgentNamespace, planId };
+}
+
+/**
+ * Cookie を `/agents` 配下（統合 DO / チャット DO / 計画生成 DO）へ送る。
+ * Cookie 名自体が `tabidice_chat_${planId}` で計画単位に分離されているため衝突しない。
+ */
+export function chatAccessCookiePath(_planId: string): string {
+  return `/${AGENT_ROUTE_PREFIX}`;
+}
+
+/**
+ * リクエストの署名付き `cid` Cookie のみを検証して clientId を返す。
+ * 署名不正・欠落時は null を返す。
+ */
+export async function verifySignedClientIdCookie(
+  request: Request,
+  cookieSecret: string,
+): Promise<string | null> {
+  if (!cookieSecret) throw new Error("COOKIE_SECRET is not configured");
+  const cookieHeader = request.headers.get("cookie") ?? "";
+  const signed = await parseSigned(cookieHeader, cookieSecret, CLIENT_ID_COOKIE);
+  const currentClientId = signed[CLIENT_ID_COOKIE];
+  return typeof currentClientId === "string" && currentClientId.length > 0 ? currentClientId : null;
 }
 
 /** 検証結果。失敗理由は UI へは出さずログ・ステータス選択にだけ使う。 */

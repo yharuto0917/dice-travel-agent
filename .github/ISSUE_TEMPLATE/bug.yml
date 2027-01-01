@@ -1,0 +1,89 @@
+name: バグ報告 (Bug Report)
+description: 不具合・エラー・意図しない挙動を報告します
+labels:
+  - bug
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 概要
+      description: 発生している不具合の概要を簡潔に記載してください
+      placeholder: "例: stg 環境で旅行計画の生成時に 500 エラーが返る"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 再現手順
+      description: 不具合を再現するための手順を順に記載してください
+      placeholder: |
+        1. ... にアクセスする
+        2. ... を入力して送信する
+        3. エラーが発生する
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待される動作
+      description: 本来どのような動作になるべきかを記載してください
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 実際の動作
+      description: 実際に起きた挙動・HTTP ステータス・エラーログ等を記載してください（API キーやシークレットの実値は含めないでください）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 発生環境
+      description: 不具合を確認した環境を選択してください
+      options:
+        - "local (ローカル開発)"
+        - "stg (https://dice-travel-agent-stg.yharuto.dev)"
+        - "prod (https://dice-travel-agent.yharuto.dev)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 優先度
+      description: 影響度に応じた優先度を選択してください（作成後、対応する priority ラベルを付与してください）
+      options:
+        - "priority: Highest"
+        - "priority: High"
+        - "priority: Medium"
+        - "priority: Low"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: エリア
+      description: 関連する領域を選択してください（複数選択可。作成後、対応する area ラベルを付与してください）
+      multiple: true
+      options:
+        - "area: api"
+        - "area: web"
+        - "area: agent"
+        - "area: infra"
+        - "area: shared"
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 補足・関連 Issue / 対象コード
+      description: 関連する Issue 番号、推定原因、対象ファイルなどがあれば記載してください
+    validations:
+      required: false

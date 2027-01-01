@@ -14,11 +14,12 @@
 
 ## branch strategy
 
-- プロダクションはmainブランチとする。
-- 開発はdevブランチよりそれぞれブランチを切って行う。
+- プロダクションは `main` ブランチとする（`main` push で本番環境へ自動デプロイ）。
+- stg 環境へのデプロイ専用ブランチとして `staging` ブランチを設ける（`dev` から `staging` へマージ・push したタイミングで stg 環境へ自動デプロイ）。
+- `dev` は開発統合ブランチとする。通常の機能開発・修正は `dev` ブランチから作業ブランチを切って行い、`dev` push では stg 自動デプロイは実行しない。
 - 不要になったローカル、リモートブランチは適宜削除する。
 - ブランチ名は"feat/readme", "docs/cloudflare-workers-get-started", "fix/worker-error-fix" のように、"操作種別/内容" の形式でわかりやすくする。
-- PRはのベースブランチはdevとし、mainには絶対にマージしないこと。mainはいかなる際もユーザーの指示なしにマージ、編集しないこと。
+- 通常の機能開発 PR のベースブランチは `dev` とし、`main` には絶対にマージしないこと。`main` はいかなる際もユーザーの指示なしにマージ、編集しないこと。
 
 ## git commit messages
 
@@ -30,14 +31,14 @@
 
 - PRのタイトルは日本語で記述すること
 - PRのボディは日本語で詳細の変更点、変更理由、対象Issue・コードを詳細に記述すること
-- PRはのベースブランチはdevとし、mainには絶対にマージしないこと。mainはいかなる際もユーザーの指示なしにマージ、編集しないこと。
-- PRは必ずチェックリストを埋めてから提出すること
+- PRのベースブランチは原則 `dev` とし（stg デプロイ時は `dev` から `staging` へマージ）、`main` には絶対にマージしないこと。`main` はいかなる際もユーザーの指示なしにマージ、編集しないこと。
+- PRは必ず `.github/pull_request_template.md` のチェックリストを埋めてから提出すること
 - PRのチェックリストはユーザーがチェックリストを修正した場合、そのチェックリストに従うこと
 
 ## Issues
 
 - Issuesのタイトルは日本語で記述すること
-- Issuesのボディは日本語で詳細の変更点、変更理由、対象Issue・コードを詳細に記述すること
+- Issuesのボディは日本語で詳細の変更点、変更理由、対象Issue・コードを詳細に記述すること（`.github/ISSUE_TEMPLATE/` の `task.yml` / `bug.yml` を活用する）
 - Issueには適宜関連するタグ（enhancement, bug, documentation, task,など）を付けること
 - Issueのステータスは適宜更新すること
 - priorityを適切に設定すること
@@ -51,13 +52,28 @@
 ## 技術方針
 
 - **APIフレームワーク**: APIは必ず Hono を使用すること。
-- **データベースマイグレーション**: `drizzle-kit push` は禁止する。同一D1データベースにOpenNextのtag-cacheテーブルが同居するため、スキーマ不整合を避けるために必ずマイグレーションファイルを生成して適用すること。
-- **API濫用対策（二段防御）**: コストの高い生成系エンドポイントは、Cloudflare Turnstile（人間性検証, #49）→ Cookie単位レートリミット（回数制御, #17）の順で保護する。Turnstileの `site key`（公開）/ `secret key`（秘匿）は環境変数で管理し実値はコミット禁止。ローカルは未設定時にフロントが公式テストサイトキー・APIが検証バイパスで動作する（本番はsecret必須）。詳細な設定手順は `README.md` を参照。
+- **データベースマイグレーション**: `drizzle-kit push` は禁止する。D1（`DB`）は `apps/api` で管理されており、マイグレーション履歴の一貫性維持と既存データ保護のため、必ず `pnpm --filter @repo/api db:generate` でマイグレーションファイルを生成し、`db:migrate:local` / `db:migrate:stg` / `db:migrate` で適用すること。
+- **API濫用対策（二段防御）**: コストの高い生成系エンドポイントは、Cloudflare Turnstile（人間性検証, #49）→ Cookie単位レートリミット（回数制御, #17）の順で保護する。Turnstileの `site key`（公開）/ `secret key`（秘匿）は環境変数で管理し実値はコミット禁止。ローカルは未設定時にフロントが公式テストサイトキー・APIが検証バイパスで動作する（stg・本番はsecret必須）。詳細な設定手順は `README.md` を参照。
+
+## 環境運用ルール（local / stg / prod）
+
+- **実環境での動作確認は必ず stg 環境で行う**: 動作確認・疎通確認・E2E・Eval 検証などの実環境テストに本番環境（`https://dice-travel-agent.yharuto.dev` / `https://dice-travel-agent.api.yharuto.dev`）を使わず、必ず stg 環境（`https://dice-travel-agent-stg.yharuto.dev` / `https://dice-travel-agent-stg.api.yharuto.dev`）で実施すること。
+- **デプロイフロー**:
+  - `dev` は開発統合ブランチ（`dev` push では stg 自動デプロイを実行せず、CI のみ実行）
+  - `staging` push（`dev` から `staging` へのマージ）→ GitHub Environment `staging` → stg D1 マイグレーション自動適用 → API stg（`dice-travel-agent-api-stg`）→ Web stg（`dice-travel-agent-web-stg`）→ ヘルスチェック
+  - `main` push → GitHub Environment `production` → prod D1 マイグレーション → API prod（`dice-travel-agent-api`）→ Web prod（`dice-travel-agent-web`）
+- **本番設定変更前の確認ルール**: `apps/api/wrangler.json`・`apps/web/wrangler.json` のトップレベル（本番）設定、GitHub Environment `production` の Secrets・Vars、本番 D1 / KV / R2 / AI Gateway / Turnstile / レートリミット上限、本番デプロイワークフローなど本番環境に影響する設定を変更する前は、必ずユーザーに事前確認を行い合意を得ること。stg 設定（`env.staging` 等）を編集する際も、トップレベルの本番設定に意図しない差分が入っていないことを `git diff` で確認すること。
+- **シークレット管理**: API キー・トークン・署名鍵等の実値はコード・コミット・PR・ログに絶対に出力・コミットしないこと。
 
 ## 主要コマンド
 
 - `pnpm dev`: ローカル開発環境の起動（Next.jsとHono Workerの同時起動）
 - `pnpm check`: コード品質の一括チェック（lint, format:check, typecheck, test, build）
-- `pnpm preview:full`: OpenNextビルド及びWranglerを用いたローカル動作確認
-- `pnpm deploy`: 本番環境へのデプロイ（demos Workerを先にデプロイしてから、webをデプロイする）
+- `pnpm preview`: OpenNextビルド及びWranglerを用いたローカル動作確認
 - `pnpm typegen`: Cloudflare Bindingsの型定義生成
+- `pnpm --filter @repo/api db:generate`: Drizzleスキーマ変更からマイグレーションファイルを生成
+- `pnpm --filter @repo/api db:migrate:local`: ローカルD1へマイグレーションを適用
+- `pnpm db:migrate:stg`: stg D1（`dice-travel-agent-db-stg`）へマイグレーションを適用
+- `pnpm --filter @repo/api db:migrate`: 本番D1（`dice-travel-agent-db`）へマイグレーションを適用
+- `pnpm deploy:stg`: stg環境へのデプロイ（`api` Worker（`@repo/api`）を先にデプロイしてから `web` Worker（`@repo/web`）をデプロイする。通常は `staging` push によるCDで実行）
+- `pnpm deploy`: 本番環境へのデプロイ（`api` Worker（`@repo/api`）を先にデプロイしてから `web` Worker（`@repo/web`）をデプロイする。通常は `main` push によるCDで実行）

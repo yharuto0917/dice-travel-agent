@@ -1,0 +1,95 @@
+name: 実装タスク (Task)
+description: 機能追加・改善・基盤整備・ドキュメント更新などの実装タスクを作成します
+labels:
+  - task
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 概要
+      description: このタスクで実現したいことを簡潔に記載してください
+      placeholder: "例: .github に PR/Issue テンプレートを追加し、AGENTS.md の記述を実態に合わせる"
+    validations:
+      required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景・変更理由
+      description: なぜこのタスクが必要なのか、現状の課題や目的を記載してください
+      placeholder: "例: AGENTS.md はチェックリスト記入を前提としているがテンプレートが存在しない"
+    validations:
+      required: true
+
+  - type: textarea
+    id: target_code
+    attributes:
+      label: 対象コード
+      description: 変更対象となるディレクトリ・ファイル・リソースを列挙してください
+      placeholder: |
+        - apps/api/...
+        - apps/web/...
+        - packages/shared/...
+    validations:
+      required: false
+
+  - type: textarea
+    id: implementation
+    attributes:
+      label: 実装内容
+      description: 具体的な作業項目をチェックリスト形式で記載してください
+      placeholder: |
+        - [ ] 作業項目 1
+        - [ ] 作業項目 2
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: 完了条件
+      description: どのような状態になれば完了とみなせるかを記載してください
+      placeholder: |
+        - [ ] pnpm check が通過する
+        - [ ] stg 環境で動作確認が完了している
+    validations:
+      required: true
+
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依存関係
+      description: 親 Issue・前提となる Issue・ブロッカーがあれば記載してください
+      placeholder: |
+        - 親 Issue: #
+        - 依存 Issue: #
+    validations:
+      required: false
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 優先度
+      description: 該当する優先度を選択してください（作成後、対応する priority ラベルを付与してください）
+      options:
+        - "priority: Highest"
+        - "priority: High"
+        - "priority: Medium"
+        - "priority: Low"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: エリア
+      description: 関連する領域を選択してください（複数選択可。作成後、対応する area ラベルを付与してください）
+      multiple: true
+      options:
+        - "area: api"
+        - "area: web"
+        - "area: agent"
+        - "area: infra"
+        - "area: shared"
+    validations:
+      required: true

@@ -10,6 +10,7 @@ import {
 import { createBudgetGuardExtension } from "./pi/budget-guard";
 import { createTravelPiHarness, ensureRoleSession } from "./pi/harness";
 import type { PiSessionRole } from "./pi/models";
+import { createDomainToolsExtension } from "./pi/tools";
 import {
   AGENT_ACCESS_CLOSE_CODE,
   isAuthorizedConnectionState,
@@ -41,6 +42,9 @@ export class TravelAgent extends AIChatAgent<Bindings, TravelAgentState> {
   /** 現在実行中（または直近の）セッション役割。AI Gateway メタデータに反映する。 */
   private activeRole: PiSessionRole = "planning";
 
+  /** 日内ツール重複排除のスコープキー（例: `"day-1"`, `"chat"`）。 */
+  private activeDayKey = "day-1";
+
   /** `PiHarness` ランタイム（SQLite プレフィックス `pi_` で `AIChatAgent` と共存）。 */
   readonly harness: PiHarness;
 
@@ -60,6 +64,10 @@ export class TravelAgent extends AIChatAgent<Bindings, TravelAgentState> {
         createBudgetGuardExtension({
           getEnv: () => this.env,
           getSessionRole: () => this.activeRole,
+        }),
+        createDomainToolsExtension({
+          getEnv: () => this.env,
+          getDayKey: () => this.activeDayKey,
         }),
       ],
     });
